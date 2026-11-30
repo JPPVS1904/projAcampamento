@@ -12,10 +12,11 @@ class Address extends Model
 
     protected $fillable = [
         'street',
-    'number',
-    'neighborhood',
-    'city',
-    'cep',
-    'user_id'
+        'number',
+        'complement',
+        'neighborhood',
+        'city',
+        'cep',
+        'user_id',
     ];
 }

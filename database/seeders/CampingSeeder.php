@@ -3,7 +3,7 @@
 namespace Database\Seeders;
 
 use App\Models\Camping;
-use App\Models\Event;
+use App\Models\Category;
 use Carbon\Carbon;
 use Illuminate\Database\Seeder;
 
@@ -11,115 +11,282 @@ class CampingSeeder extends Seeder
 {
     public function run(): void
     {
-        $categories = [
-            ['name' => 'Acampamento Mirim', 'minimal_age' => 10, 'maximal_age' => 12],
-            ['name' => 'Acampamento Juvenil', 'minimal_age' => 13, 'maximal_age' => 17],
-            ['name' => 'FAC', 'minimal_age' => 14, 'maximal_age' => 17],
-            ['name' => 'Acampamento Sênior', 'minimal_age' => 18, 'maximal_age' => 100],
-            ['name' => 'Acampamento Casais', 'minimal_age' => 18, 'maximal_age' => 100],
+        // Faixas etárias alinhadas com ActivityController::getAgeRangeByCategory
+        $categoriesConfig = [
+            [
+                'name' => 'Acampamento Mirim',
+                'minimal_age' => 10,
+                'maximal_age' => 12,
+                'planned_man' => 15,
+                'planned_woman' => 15,
+                'planned_couple' => 0,
+                'camper_fee' => 120.00,
+                'servant_fee' => 80.00,
+                'past_image' => 'https://images.unsplash.com/photo-1504280390367-361c6d9f38f4?auto=format&fit=crop&w=1200&q=80',
+                'future_image' => 'https://images.unsplash.com/photo-1523987355523-c7b5b0dd90a7?auto=format&fit=crop&w=1200&q=80',
+            ],
+            [
+                'name' => 'FAC',
+                'minimal_age' => 14,
+                'maximal_age' => 17,
+                'planned_man' => 20,
+                'planned_woman' => 20,
+                'planned_couple' => 0,
+                'camper_fee' => 150.00,
+                'servant_fee' => 90.00,
+                'past_image' => 'https://images.unsplash.com/photo-1478131143081-80f7f84ca84d?auto=format&fit=crop&w=1200&q=80',
+                'future_image' => 'https://images.unsplash.com/photo-1537225228614-56cc3556d7ed?auto=format&fit=crop&w=1200&q=80',
+            ],
+            [
+                'name' => 'Acampamento Juvenil',
+                'minimal_age' => 18,
+                'maximal_age' => 24,
+                'planned_man' => 20,
+                'planned_woman' => 20,
+                'planned_couple' => 0,
+                'camper_fee' => 180.00,
+                'servant_fee' => 100.00,
+                'past_image' => 'https://images.unsplash.com/photo-1517824806704-9040b037703b?auto=format&fit=crop&w=1200&q=80',
+                'future_image' => 'https://images.unsplash.com/photo-1496545672447-f699b503d270?auto=format&fit=crop&w=1200&q=80',
+            ],
+            [
+                'name' => 'Acampamento Sênior',
+                'minimal_age' => 25,
+                'maximal_age' => 60,
+                'planned_man' => 15,
+                'planned_woman' => 15,
+                'planned_couple' => 10,
+                'camper_fee' => 220.00,
+                'servant_fee' => 120.00,
+                'past_image' => 'https://images.unsplash.com/photo-1510312305653-8ed496efae75?auto=format&fit=crop&w=1200&q=80',
+                'future_image' => '', // Testar card sem imagem
+            ],
+            [
+                'name' => 'Acampamento Casais',
+                'minimal_age' => 0,
+                'maximal_age' => 150,
+                'planned_man' => 0,
+                'planned_woman' => 0,
+                'planned_couple' => 20,
+                'camper_fee' => 260.00,
+                'servant_fee' => 120.00,
+                'past_image' => '', // Testar card passado sem imagem
+                'future_image' => 'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1200&q=80',
+            ],
         ];
 
-        // Dates for an open camping
-        $open_yesterday = Carbon::yesterday();
-        $open_tomorrow = Carbon::tomorrow();
-        $open_next_month = Carbon::now()->addMonth();
+        $categoriesByName = [];
 
-        // Dates for a closed camping
-        $closed_start = Carbon::now()->subMonths(3);
-        $closed_end = Carbon::now()->subMonths(3)->addDays(5);
-        $closed_event_start = Carbon::now()->subMonths(2);
-
-        foreach ($categories as $categoryData) {
-            $category = \App\Models\Category::firstOrCreate([
-                'name' => $categoryData['name'],
+        foreach ($categoriesConfig as $idx => $cfg) {
+            $category = Category::firstOrCreate([
+                'name' => $cfg['name'],
                 'type' => 'Acampamento',
             ]);
+            $categoriesByName[$cfg['name']] = $category;
 
-            // Open Camping
-            $openCamping = Camping::create([
-                'notice' => 'Edital ' . $categoryData['name'],
-                'term' => 'Termo ' . $categoryData['name'],
-                'image' => 'default.jpg',
-                'minimal_age' => $categoryData['minimal_age'],
-                'maximal_age' => $categoryData['maximal_age'],
-                'camper_fee' => 150.00,
-                'servant_fee' => 100.00,
-                'planned_man_vacancies' => 20,
-                'planned_woman_vacancies' => 20,
-                'planned_couple_vacancies' => 10,
-                'raffle_man_vacancies' => 10,
-                'raffle_woman_vacancies' => 10,
-                'raffle_couple_vacancies' => 5,
-                'raffle_total_vacancies' => 25,
-                'raffle_camper_subscription_start_date' => $open_yesterday,
-                'raffle_camper_subscription_end_date' => $open_tomorrow,
-                'raffle_camper_date' => $open_tomorrow->copy()->addDays(2),
-                'raffle_servant_subscription_start_date' => $open_yesterday,
-                'raffle_servant_subscription_end_date' => $open_tomorrow,
-                'raffle_servant_date' => $open_tomorrow->copy()->addDays(2),
-                'camper_registration_start_date' => $open_yesterday,
-                'camper_registration_end_date' => $open_tomorrow,
-                'camper_payment_link' => $open_tomorrow->copy()->addDays(5),
-                'camper_payment_date' => $open_tomorrow->copy()->addDays(5),
-                'servant_registration_start_date' => $open_yesterday,
-                'servant_registration_end_date' => $open_tomorrow,
-                'servant_payment_link' => $open_tomorrow->copy()->addDays(5),
-                'servant_payment_date' => $open_tomorrow->copy()->addDays(5),
-            ]);
+            // 1. Acampamento Futuro (Inscrições Abertas)
+            $futureStart = Carbon::now()->addDays(35 + ($idx * 15));
+            $this->createCampingActivity(
+                category: $category,
+                name: $cfg['name'] . ' - Edição ' . $futureStart->year,
+                place: 'Sítio Recanto São Miguel',
+                image: $cfg['future_image'],
+                startDate: $futureStart,
+                durationDays: 4,
+                minAge: $cfg['minimal_age'],
+                maxAge: $cfg['maximal_age'],
+                camperFee: $cfg['camper_fee'],
+                servantFee: $cfg['servant_fee'],
+                plannedMan: $cfg['planned_man'],
+                plannedWoman: $cfg['planned_woman'],
+                plannedCouple: $cfg['planned_couple'],
+                regStart: Carbon::now()->subDays(5),
+                regEnd: Carbon::now()->addDays(15),
+                raffleDate: Carbon::now()->addDays(18),
+                paymentDate: Carbon::now()->addDays(25),
+            );
 
-            $openCamping->activity()->create([
-                'name' => $categoryData['name'] . ' - Aberto',
-                'image' => 'default.jpg',
-                'place' => 'Sítio Recanto',
-                'year' => date('Y'),
-                'start_date' => $open_next_month,
-                'duration_days' => 4,
-                'total_vacancies' => 100,
-                'category_id' => $category->id,
-            ]);
-
-            // Closed Camping
-            $closedCamping = Camping::create([
-                'notice' => 'Edital ' . $categoryData['name'],
-                'term' => 'Termo ' . $categoryData['name'],
-                'image' => 'default.jpg',
-                'minimal_age' => $categoryData['minimal_age'],
-                'maximal_age' => $categoryData['maximal_age'],
-                'camper_fee' => 150.00,
-                'servant_fee' => 100.00,
-                'planned_man_vacancies' => 20,
-                'planned_woman_vacancies' => 20,
-                'planned_couple_vacancies' => 10,
-                'raffle_man_vacancies' => 10,
-                'raffle_woman_vacancies' => 10,
-                'raffle_couple_vacancies' => 5,
-                'raffle_total_vacancies' => 25,
-                'raffle_camper_subscription_start_date' => $closed_start,
-                'raffle_camper_subscription_end_date' => $closed_end,
-                'raffle_camper_date' => $closed_end->copy()->addDays(2),
-                'raffle_servant_subscription_start_date' => $closed_start,
-                'raffle_servant_subscription_end_date' => $closed_end,
-                'raffle_servant_date' => $closed_end->copy()->addDays(2),
-                'camper_registration_start_date' => $closed_start,
-                'camper_registration_end_date' => $closed_end,
-                'camper_payment_link' => $closed_end->copy()->addDays(5),
-                'camper_payment_date' => $closed_end->copy()->addDays(5),
-                'servant_registration_start_date' => $closed_start,
-                'servant_registration_end_date' => $closed_end,
-                'servant_payment_link' => $closed_end->copy()->addDays(5),
-                'servant_payment_date' => $closed_end->copy()->addDays(5),
-            ]);
-
-            $closedCamping->activity()->create([
-                'name' => $categoryData['name'] . ' - Encerrado',
-                'image' => 'default.jpg',
-                'place' => 'Sítio Recanto',
-                'year' => date('Y', strtotime('-1 year')),
-                'start_date' => $closed_event_start,
-                'duration_days' => 4,
-                'total_vacancies' => 100,
-                'category_id' => $category->id,
-            ]);
+            // 2. Acampamento Passado (5 passados para testar limite de 3 cards no carrossel da landing page)
+            $pastStart = Carbon::now()->subMonths(2 + $idx);
+            $this->createCampingActivity(
+                category: $category,
+                name: $cfg['name'] . ' - ' . ($pastStart->year) . ' (Realizado)',
+                place: 'Sítio Recanto São Miguel',
+                image: $cfg['past_image'],
+                startDate: $pastStart,
+                durationDays: 4,
+                minAge: $cfg['minimal_age'],
+                maxAge: $cfg['maximal_age'],
+                camperFee: $cfg['camper_fee'],
+                servantFee: $cfg['servant_fee'],
+                plannedMan: $cfg['planned_man'],
+                plannedWoman: $cfg['planned_woman'],
+                plannedCouple: $cfg['planned_couple'],
+                regStart: $pastStart->copy()->subDays(45),
+                regEnd: $pastStart->copy()->subDays(25),
+                raffleDate: $pastStart->copy()->subDays(20),
+                paymentDate: $pastStart->copy()->subDays(10),
+            );
         }
+
+        // 3. Acampamento Atual (Em andamento hoje — aparece no carrossel "Acampamentos Atuais")
+        $facCategory = $categoriesByName['FAC'];
+        $this->createCampingActivity(
+            category: $facCategory,
+            name: 'FAC - Acampamento em Andamento',
+            place: 'Chácara Monte Sinai',
+            image: 'https://images.unsplash.com/photo-1508873696983-2dfd5898f08b?auto=format&fit=crop&w=1200&q=80',
+            startDate: Carbon::now()->subDay(),
+            durationDays: 4,
+            minAge: 14,
+            maxAge: 17,
+            camperFee: 150.00,
+            servantFee: 90.00,
+            plannedMan: 15,
+            plannedWoman: 15,
+            plannedCouple: 0,
+            regStart: Carbon::now()->subDays(30),
+            regEnd: Carbon::now()->subDays(12),
+            raffleDate: Carbon::now()->subDays(10),
+            paymentDate: Carbon::now()->subDays(4),
+        );
+
+        // 4. Acampamento Futuro PRONTO PARA SORTEIO HOJE (data do sorteio já passou e sem sorteados ainda)
+        $juvenilCategory = $categoriesByName['Acampamento Juvenil'];
+        $this->createCampingActivity(
+            category: $juvenilCategory,
+            name: 'Acampamento Juvenil - Pronto para Sorteio',
+            place: 'Sítio Recanto São Miguel',
+            image: 'https://images.unsplash.com/photo-1526491109672-74740652b963?auto=format&fit=crop&w=1200&q=80',
+            startDate: Carbon::now()->addDays(25),
+            durationDays: 4,
+            minAge: 18,
+            maxAge: 24,
+            camperFee: 180.00,
+            servantFee: 100.00,
+            plannedMan: 4,
+            plannedWoman: 4,
+            plannedCouple: 0,
+            regStart: Carbon::now()->subDays(15),
+            regEnd: Carbon::now()->addDays(5),
+            raffleDate: Carbon::now()->subHours(2), // Já pode sortear hoje!
+            paymentDate: Carbon::now()->addDays(12),
+        );
+
+        // 5. Acampamentos Desabilitados (Soft Delete — 1 passado e 1 futuro, para testar toggle admin)
+        $seniorCategory = $categoriesByName['Acampamento Sênior'];
+        [$disabledFutureCamping, $disabledFutureActivity] = $this->createCampingActivity(
+            category: $seniorCategory,
+            name: 'Acampamento Sênior - Edição Cancelada',
+            place: 'Chácara Esperança',
+            image: 'https://images.unsplash.com/photo-1445308394109-4ec2920981b1?auto=format&fit=crop&w=1200&q=80',
+            startDate: Carbon::now()->addMonths(4),
+            durationDays: 4,
+            minAge: 25,
+            maxAge: 60,
+            camperFee: 220.00,
+            servantFee: 120.00,
+            plannedMan: 10,
+            plannedWoman: 10,
+            plannedCouple: 5,
+            regStart: Carbon::now()->addMonths(2),
+            regEnd: Carbon::now()->addMonths(3),
+            raffleDate: Carbon::now()->addMonths(3)->addDays(2),
+            paymentDate: Carbon::now()->addMonths(3)->addDays(10),
+        );
+        $disabledFutureCamping->delete();
+        $disabledFutureActivity->delete();
+
+        $mirimCategory = $categoriesByName['Acampamento Mirim'];
+        [$disabledPastCamping, $disabledPastActivity] = $this->createCampingActivity(
+            category: $mirimCategory,
+            name: 'Acampamento Mirim - Arquivado',
+            place: 'Sítio Recanto São Miguel',
+            image: '',
+            startDate: Carbon::now()->subYear(),
+            durationDays: 3,
+            minAge: 10,
+            maxAge: 12,
+            camperFee: 110.00,
+            servantFee: 70.00,
+            plannedMan: 12,
+            plannedWoman: 12,
+            plannedCouple: 0,
+            regStart: Carbon::now()->subYear()->subDays(30),
+            regEnd: Carbon::now()->subYear()->subDays(15),
+            raffleDate: Carbon::now()->subYear()->subDays(12),
+            paymentDate: Carbon::now()->subYear()->subDays(5),
+        );
+        $disabledPastCamping->delete();
+        $disabledPastActivity->delete();
+    }
+
+    /**
+     * @return array{0: Camping, 1: \App\Models\Activity}
+     */
+    private function createCampingActivity(
+        Category $category,
+        string $name,
+        string $place,
+        string $image,
+        Carbon $startDate,
+        int $durationDays,
+        int $minAge,
+        int $maxAge,
+        float $camperFee,
+        float $servantFee,
+        int $plannedMan,
+        int $plannedWoman,
+        int $plannedCouple,
+        Carbon $regStart,
+        Carbon $regEnd,
+        Carbon $raffleDate,
+        Carbon $paymentDate,
+    ): array {
+        $totalVacancies = $plannedMan + $plannedWoman + ($plannedCouple * 2);
+
+        $camping = Camping::create([
+            'notice' => 'Edital oficial - ' . $name,
+            'term' => 'Termo de responsabilidade e autorização - ' . $name,
+            'image' => $image,
+            'minimal_age' => $minAge,
+            'maximal_age' => $maxAge,
+            'camper_fee' => $camperFee,
+            'servant_fee' => $servantFee,
+            'planned_man_vacancies' => $plannedMan,
+            'planned_woman_vacancies' => $plannedWoman,
+            'planned_couple_vacancies' => $plannedCouple,
+            'raffle_man_vacancies' => $plannedMan,
+            'raffle_woman_vacancies' => $plannedWoman,
+            'raffle_couple_vacancies' => $plannedCouple,
+            'raffle_total_vacancies' => $totalVacancies,
+            'raffle_camper_subscription_start_date' => $regStart,
+            'raffle_camper_subscription_end_date' => $regEnd,
+            'raffle_camper_date' => $raffleDate,
+            'raffle_servant_subscription_start_date' => $regStart,
+            'raffle_servant_subscription_end_date' => $regEnd,
+            'raffle_servant_date' => $raffleDate,
+            'camper_registration_start_date' => $regStart,
+            'camper_registration_end_date' => $regEnd,
+            'camper_payment_link' => 'https://pagamentos.comunidadesaomiguel.org/campista',
+            'camper_payment_date' => $paymentDate,
+            'servant_registration_start_date' => $regStart,
+            'servant_registration_end_date' => $regEnd,
+            'servant_payment_link' => 'https://pagamentos.comunidadesaomiguel.org/servo',
+            'servant_payment_date' => $paymentDate,
+        ]);
+
+        $activity = $camping->activity()->create([
+            'name' => $name,
+            'image' => $image,
+            'place' => $place,
+            'year' => $startDate->year,
+            'start_date' => $startDate,
+            'duration_days' => $durationDays,
+            'total_vacancies' => $totalVacancies,
+            'category_id' => $category->id,
+        ]);
+
+        return [$camping, $activity];
     }
 }

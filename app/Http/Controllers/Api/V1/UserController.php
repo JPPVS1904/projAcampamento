@@ -10,6 +10,7 @@ use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 
 class UserController extends Controller
 {
@@ -30,18 +31,30 @@ class UserController extends Controller
 
     public function store(StoreUserRequest $request): JsonResponse
     {
-        $user = User::create($request->validated());
+        $validated = $request->validated();
+        $addressData = $validated['address'] ?? null;
+        unset($validated['address']);
+
+        $user = DB::transaction(function () use ($validated, $addressData) {
+            $user = User::create($validated);
+            if ($addressData) {
+                $user->address()->create($addressData);
+            }
+
+            return $user;
+        });
+
         $token = $user->createToken('api')->plainTextToken;
 
         return response()->json([
-            'data' => UserResource::make($user),
+            'data' => UserResource::make($user->load('address')),
             'token' => $token,
         ], 201);
     }
 
     public function show(User $user): UserResource
     {
-        return UserResource::make($user->load('maritalStatus'));
+        return UserResource::make($user->load(['maritalStatus', 'address']));
     }
 
     public function update(UpdateUserRequest $request, User $user): UserResource
@@ -65,7 +78,21 @@ class UserController extends Controller
             }
         }
 
-        $user->update($validated);
+        $addressData = $validated['address'] ?? null;
+        unset($validated['address']);
+
+        DB::transaction(function () use ($user, $validated, $addressData) {
+            if (! empty($validated)) {
+                $user->update($validated);
+            }
+
+            if (is_array($addressData)) {
+                $user->address()->updateOrCreate(
+                    ['user_id' => $user->id],
+                    $addressData,
+                );
+            }
+        });
 
         return UserResource::make($user->fresh()->load(['maritalStatus', 'address']));
     }
