@@ -55,11 +55,26 @@ class ActivityController extends Controller
      */
     public function index(Request $request): AnonymousResourceCollection
     {
-        $query = Activity::with(['activitable', 'category'])->withCount('preRegistrations');
+        $onlyTrashed = $request->boolean('only_trashed') && (bool) ($request->user()?->is_admin);
 
-        if ($request->boolean('available')) {
-            $query->whereRaw('DATE_ADD(start_date, INTERVAL duration_days DAY) >= ?', [now()]);
+        if ($onlyTrashed) {
+            $query = Activity::onlyTrashed()
+                ->with([
+                    'activitable' => fn ($morphTo) => $morphTo->constrain([
+                        Camping::class => fn ($q) => $q->withTrashed(),
+                        Event::class => fn ($q) => $q->withTrashed(),
+                    ]),
+                    'category',
+                ])
+                ->withCount('preRegistrations');
+        } else {
+            $query = Activity::with(['activitable', 'category'])->withCount('preRegistrations');
+
+            if ($request->boolean('available')) {
+                $query->whereRaw('DATE_ADD(start_date, INTERVAL duration_days DAY) >= ?', [now()]);
+            }
         }
+
         if ($search = $request->input('search')) {
             $query->where('name', 'like', "%{$search}%");
         }
