@@ -46,9 +46,28 @@ class UserController extends Controller
 
     public function update(UpdateUserRequest $request, User $user): UserResource
     {
-        $user->update($request->validated());
+        $validated = $request->validated();
 
-        return UserResource::make($user);
+        if (array_key_exists('is_admin', $validated) || array_key_exists('is_counselor', $validated)) {
+            $actor = $request->user();
+            if (! $actor || ! $actor->is_admin) {
+                abort(403, 'Apenas administradores podem alterar cargos de usuários.');
+            }
+
+            if (
+                array_key_exists('is_admin', $validated)
+                && ! $validated['is_admin']
+                && $actor->id === $user->id
+            ) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'is_admin' => ['Você não pode remover o seu próprio cargo de administrador.'],
+                ]);
+            }
+        }
+
+        $user->update($validated);
+
+        return UserResource::make($user->fresh()->load(['maritalStatus', 'address']));
     }
 
     public function destroy(User $user): Response
