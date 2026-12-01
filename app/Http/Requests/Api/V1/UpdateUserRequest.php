@@ -54,7 +54,7 @@ class UpdateUserRequest extends FormRequest
             'birthday' => ['sometimes', 'required', 'date'],
             'sex' => ['sometimes', 'required', Rule::enum(Sex::class)],
             'phone' => ['sometimes', 'required', 'string', 'max:20'],
-            'email' => ['sometimes', 'required', 'email', 'max:255'],
+            'email' => ['sometimes', 'required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($this->route('user'))],
             'is_counselor' => ['sometimes', 'required', 'boolean'],
             'is_admin' => ['sometimes', 'required', 'boolean'],
             'theme' => ['sometimes', 'required', 'string', 'in:light,dark'],

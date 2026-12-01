@@ -3,18 +3,21 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
-use App\Http\Requests\Api\V1\StoreUserRequest;
 use App\Http\Requests\Api\V1\UpdateUserRequest;
 use App\Http\Resources\V1\UserResource;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 
 class UserController extends Controller
 {
-    public function index(\Illuminate\Http\Request $request): AnonymousResourceCollection
+    public function index(Request $request): AnonymousResourceCollection
     {
         $query = User::with(['maritalStatus', 'address']);
 
@@ -29,41 +32,27 @@ class UserController extends Controller
         return UserResource::collection($query->paginate());
     }
 
-    public function store(StoreUserRequest $request): JsonResponse
+    public function show(Request $request, User $user): UserResource
     {
-        $validated = $request->validated();
-        $addressData = $validated['address'] ?? null;
-        unset($validated['address']);
+        $actor = $request->user();
+        if (! $actor || (! $actor->is_admin && ! $actor->is_counselor && $actor->id !== $user->id)) {
+            abort(403, 'Você não tem permissão para visualizar este usuário.');
+        }
 
-        $user = DB::transaction(function () use ($validated, $addressData) {
-            $user = User::create($validated);
-            if ($addressData) {
-                $user->address()->create($addressData);
-            }
-
-            return $user;
-        });
-
-        $token = $user->createToken('api')->plainTextToken;
-
-        return response()->json([
-            'data' => UserResource::make($user->load('address')),
-            'token' => $token,
-        ], 201);
-    }
-
-    public function show(User $user): UserResource
-    {
         return UserResource::make($user->load(['maritalStatus', 'address']));
     }
 
     public function update(UpdateUserRequest $request, User $user): UserResource
     {
+        $actor = $request->user();
+        if (! $actor || (! $actor->is_admin && $actor->id !== $user->id)) {
+            abort(403, 'Você não tem permissão para editar este usuário.');
+        }
+
         $validated = $request->validated();
 
         if (array_key_exists('is_admin', $validated) || array_key_exists('is_counselor', $validated)) {
-            $actor = $request->user();
-            if (! $actor || ! $actor->is_admin) {
+            if (! $actor->is_admin) {
                 abort(403, 'Apenas administradores podem alterar cargos de usuários.');
             }
 
@@ -72,10 +61,15 @@ class UserController extends Controller
                 && ! $validated['is_admin']
                 && $actor->id === $user->id
             ) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
+                throw ValidationException::withMessages([
                     'is_admin' => ['Você não pode remover o seu próprio cargo de administrador.'],
                 ]);
             }
+        }
+
+        // Impede que usuário comum altere CPF diretamente pela rota de perfil
+        if (! $actor->is_admin) {
+            unset($validated['cpf'], $validated['password']);
         }
 
         $addressData = $validated['address'] ?? null;
@@ -95,6 +89,58 @@ class UserController extends Controller
         });
 
         return UserResource::make($user->fresh()->load(['maritalStatus', 'address']));
+    }
+
+    public function uploadPhoto(Request $request, User $user): JsonResponse
+    {
+        $actor = $request->user();
+        if (! $actor || (! $actor->is_admin && $actor->id !== $user->id)) {
+            abort(403, 'Você não tem permissão para alterar a foto deste usuário.');
+        }
+
+        $request->validate([
+            'photo' => ['required', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
+        ]);
+
+        $oldPhoto = $user->photo;
+        $path = $request->file('photo')->store('photos', 'public');
+        $user->update(['photo' => 'storage/' . $path]);
+
+        if ($oldPhoto && str_starts_with($oldPhoto, 'storage/photos/')) {
+            Storage::disk('public')->delete(substr($oldPhoto, strlen('storage/')));
+        }
+
+        return response()->json([
+            'message' => 'Foto de perfil atualizada com sucesso.',
+            'data' => UserResource::make($user->fresh()->load(['maritalStatus', 'address'])),
+        ]);
+    }
+
+    public function updatePassword(Request $request, User $user): JsonResponse
+    {
+        $actor = $request->user();
+        if (! $actor || $actor->id !== $user->id) {
+            abort(403, 'Você só pode alterar a sua própria senha.');
+        }
+
+        $validated = $request->validate([
+            'current_password' => ['required', 'string'],
+            'password' => ['required', 'string', 'min:8', 'confirmed'],
+        ]);
+
+        if (! Hash::check($validated['current_password'], $user->password)) {
+            throw ValidationException::withMessages([
+                'current_password' => ['A senha atual informada está incorreta.'],
+            ]);
+        }
+
+        $user->update([
+            'password' => $validated['password'],
+        ]);
+
+        return response()->json([
+            'message' => 'Senha alterada com sucesso.',
+        ]);
     }
 
     public function destroy(User $user): Response

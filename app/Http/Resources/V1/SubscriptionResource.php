@@ -5,6 +5,7 @@ namespace App\Http\Resources\V1;
 use App\Models\PreRegistration;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Support\Facades\DB;
 
 /** @mixin PreRegistration */
 class SubscriptionResource extends JsonResource
@@ -16,6 +17,17 @@ class SubscriptionResource extends JsonResource
     {
         $campingPreReg = $this->whenLoaded('campingPreRegistration');
         $activity = $this->whenLoaded('activity');
+
+        $allocatedSector = null;
+        if ($this->subscription_type === 'Servo' && $this->activity_id && $this->user_id) {
+            $allocatedSector = DB::table('categories_sectors_users')
+                ->join('categories_sectors', 'categories_sectors.id', '=', 'categories_sectors_users.categories_sectors_id')
+                ->join('sectors', 'sectors.id', '=', 'categories_sectors.sector_id')
+                ->where('categories_sectors_users.user_id', $this->user_id)
+                ->where('categories_sectors_users.activity_id', $this->activity_id)
+                ->whereNull('categories_sectors_users.deleted_at')
+                ->value('sectors.name');
+        }
 
         return [
             'id' => $this->id,
@@ -29,6 +41,8 @@ class SubscriptionResource extends JsonResource
             'spouse_id' => $campingPreReg->spouse_id ?? null,
             'is_quitter' => $campingPreReg ? (bool) ($campingPreReg->is_quitter ?? false) : false,
             'is_approved' => $campingPreReg ? (bool) ($campingPreReg->is_approved ?? false) : false,
+            'has_taken_new_photo' => $campingPreReg ? (bool) ($campingPreReg->has_taken_new_photo ?? false) : false,
+            'allocated_sector' => $allocatedSector,
             'has_answered_form' => $this->answers()->exists(),
             'is_form_returned' => (bool) $this->is_form_returned,
             'return_instructions' => $this->return_instructions,

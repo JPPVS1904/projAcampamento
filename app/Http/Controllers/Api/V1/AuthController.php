@@ -17,6 +17,8 @@ class AuthController extends Controller
     public function register(StoreUserRequest $request): JsonResponse
     {
         $validated = $request->validated();
+        $validated['is_admin'] = false;
+        $validated['is_counselor'] = false;
         $addressData = $validated['address'] ?? null;
         unset($validated['address']);
 
@@ -31,13 +33,13 @@ class AuthController extends Controller
         });
 
         return response()->json([
-            'data' => UserResource::make($user->load('address')),
+            'data' => UserResource::make($user->load(['maritalStatus', 'address'])),
         ], 201);
     }
 
     public function login(LoginRequest $request): JsonResponse
     {
-        $user = User::with('address')->where('cpf', $request->cpf)->first();
+        $user = User::with(['maritalStatus', 'address'])->where('cpf', $request->cpf)->first();
 
         if (! $user || ! Hash::check($request->password, $user->password)) {
             throw ValidationException::withMessages([

@@ -22,11 +22,9 @@ class User extends Authenticatable
     'photo',
     'is_counselor',
     'is_admin',
-    'theme',
-    'password',
-    'access_token',
-    'refresh_token',
-    'marital_status_id'
+        'theme',
+        'password',
+        'marital_status_id',
     ];
 
     protected $hidden = [

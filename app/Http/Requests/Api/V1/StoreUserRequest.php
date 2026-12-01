@@ -49,13 +49,13 @@ class StoreUserRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'cpf' => ['required', 'string', 'max:14'],
+            'cpf' => ['required', 'string', 'max:14', 'unique:users,cpf'],
             'name' => ['required', 'string', 'max:255'],
             'birthday' => ['required', 'date'],
             'sex' => ['required', Rule::enum(Sex::class)],
             'phone' => ['required', 'string', 'max:20'],
-            'email' => ['required', 'email', 'max:255'],
-            'is_counselor' => ['required', 'boolean'],
+            'email' => ['required', 'email', 'max:255', 'unique:users,email'],
+            'is_counselor' => ['sometimes', 'boolean'],
             'photo' => ['nullable', 'string'],
             'password' => ['required', 'string', 'min:8'],
             'marital_status_id' => ['required', 'integer', 'exists:marital_statuses,id'],

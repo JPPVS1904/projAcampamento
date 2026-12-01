@@ -21,7 +21,11 @@ class RaffleController extends Controller
             ->where('activitable_type', Camping::class);
 
         if (!$request->boolean('include_past')) {
-            $query->whereRaw('DATE_ADD(start_date, INTERVAL duration_days DAY) >= ?', [now()]);
+            if (DB::getDriverName() === 'sqlite') {
+                $query->whereRaw("datetime(start_date, '+' || duration_days || ' days') >= ?", [now()->toDateTimeString()]);
+            } else {
+                $query->whereRaw('DATE_ADD(start_date, INTERVAL duration_days DAY) >= ?', [now()]);
+            }
         }
 
         $activities = $query->orderBy('start_date', 'desc')->get();

@@ -71,7 +71,11 @@ class ActivityController extends Controller
             $query = Activity::with(['activitable', 'category'])->withCount('preRegistrations');
 
             if ($request->boolean('available')) {
-                $query->whereRaw('DATE_ADD(start_date, INTERVAL duration_days DAY) >= ?', [now()]);
+                if (DB::getDriverName() === 'sqlite') {
+                    $query->whereRaw("datetime(start_date, '+' || duration_days || ' days') >= ?", [now()->toDateTimeString()]);
+                } else {
+                    $query->whereRaw('DATE_ADD(start_date, INTERVAL duration_days DAY) >= ?', [now()]);
+                }
             }
         }
 
@@ -209,6 +213,28 @@ class ActivityController extends Controller
         });
 
         return response()->noContent();
+    }
+
+    /**
+     * Restore a soft-deleted activity and its associated camping/event.
+     */
+    public function restore(int $id): ActivityResource
+    {
+        $activity = Activity::onlyTrashed()->findOrFail($id);
+
+        DB::transaction(function () use ($activity) {
+            $activity->restore();
+
+            $activitableClass = $activity->activitable_type;
+            if ($activitableClass && class_exists($activitableClass)) {
+                $activitable = $activitableClass::withTrashed()->find($activity->activitable_id);
+                if ($activitable && method_exists($activitable, 'trashed') && $activitable->trashed()) {
+                    $activitable->restore();
+                }
+            }
+        });
+
+        return ActivityResource::make($activity->fresh()->load(['activitable', 'category']));
     }
 
     /**

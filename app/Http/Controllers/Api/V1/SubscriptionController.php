@@ -4,28 +4,43 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Http\Resources\V1\SubscriptionResource;
+use App\Models\Activity;
 use App\Models\CampingPreRegistration;
+use App\Models\InboxMessage;
 use App\Models\PreRegistration;
+use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class SubscriptionController extends Controller
 {
+    private function isStaff(?User $user): bool
+    {
+        return (bool) ($user && ($user->is_admin || $user->is_counselor));
+    }
+
     /**
      * List subscriptions (pre_registrations), optionally filtered by user_id.
      */
     public function index(Request $request): AnonymousResourceCollection
     {
+        $actor = $request->user();
+        $isStaff = $this->isStaff($actor);
+
         $query = PreRegistration::with([
             'activity.activitable',
             'activity.category',
             'campingPreRegistration',
-            'user'
+            'user',
         ]);
 
-        if ($request->has('user_id')) {
+        if (! $isStaff) {
+            // Usuários comuns só podem listar as próprias inscrições
+            $query->where('user_id', $actor->id);
+        } elseif ($request->has('user_id')) {
             $query->where('user_id', $request->input('user_id'));
         }
 
@@ -34,7 +49,7 @@ class SubscriptionController extends Controller
         }
 
         if ($request->has('was_selected') && $request->input('was_selected') === 'true') {
-            $query->whereHas('campingPreRegistration', function($q) {
+            $query->whereHas('campingPreRegistration', function ($q) {
                 $q->whereNotNull('selection_method_id');
             });
         }
@@ -42,19 +57,19 @@ class SubscriptionController extends Controller
         if ($request->has('vacancy_type') && $request->input('vacancy_type') !== 'todos') {
             $vacancyType = $request->input('vacancy_type');
             if ($vacancyType === 'casal') {
-                $query->whereHas('campingPreRegistration', function($q) {
+                $query->whereHas('campingPreRegistration', function ($q) {
                     $q->whereNotNull('spouse_id');
                 });
             } elseif ($vacancyType === 'masculina') {
-                $query->whereHas('user', function($q) {
+                $query->whereHas('user', function ($q) {
                     $q->where('sex', 'M');
-                })->whereHas('campingPreRegistration', function($q) {
+                })->whereHas('campingPreRegistration', function ($q) {
                     $q->whereNull('spouse_id');
                 });
             } elseif ($vacancyType === 'feminina') {
-                $query->whereHas('user', function($q) {
+                $query->whereHas('user', function ($q) {
                     $q->where('sex', 'F');
-                })->whereHas('campingPreRegistration', function($q) {
+                })->whereHas('campingPreRegistration', function ($q) {
                     $q->whereNull('spouse_id');
                 });
             }
@@ -70,115 +85,127 @@ class SubscriptionController extends Controller
      */
     public function store(Request $request): SubscriptionResource
     {
+        $actor = $request->user();
+
         $validated = $request->validate([
             'subscription_type' => ['required', 'string', 'in:Servo,Campista,Participante'],
-            'user_id' => ['required', 'integer', 'exists:users,id'],
+            'user_id' => ['nullable', 'integer', 'exists:users,id'],
             'activity_id' => ['nullable', 'integer', 'exists:activities,id'],
-            'event_id' => ['nullable', 'integer'],
+            'event_id' => ['nullable', 'integer', 'exists:activities,id'],
             'sector_id' => ['nullable', 'integer', 'exists:sectors,id'],
             'sector2_id' => ['nullable', 'integer', 'exists:sectors,id'],
         ]);
 
+        // Usuário comum sempre se inscreve apenas para si mesmo
+        $targetUserId = ($actor->is_admin && ! empty($validated['user_id']))
+            ? (int) $validated['user_id']
+            : $actor->id;
+
+        $validated['user_id'] = $targetUserId;
+
         // Support both activity_id and legacy event_id
         $activityId = $validated['activity_id'] ?? $validated['event_id'] ?? null;
 
-        if ($activityId) {
-            $alreadySubscribed = \App\Models\PreRegistration::where('user_id', $validated['user_id'])
-                ->where('activity_id', $activityId)
-                ->exists();
+        if (! $activityId) {
+            throw ValidationException::withMessages([
+                'activity_id' => ['Atividade inválida ou não informada.'],
+            ]);
+        }
 
-            if ($alreadySubscribed) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'activity_id' => ['Você já possui uma inscrição para esta atividade.']
-                ]);
+        $alreadySubscribed = PreRegistration::where('user_id', $validated['user_id'])
+            ->where('activity_id', $activityId)
+            ->exists();
+
+        if ($alreadySubscribed) {
+            throw ValidationException::withMessages([
+                'activity_id' => ['Você já possui uma inscrição para esta atividade.'],
+            ]);
+        }
+
+        $user = User::find($validated['user_id']);
+        $activity = Activity::with(['activitable', 'category'])->find($activityId);
+
+        if ($user && $activity) {
+            if ($user->birthday) {
+                $age = \Carbon\Carbon::parse($user->birthday)->age;
+
+                if ($activity->activitable_type === 'App\Models\Camping') {
+                    $minAge = $activity->activitable->minimal_age;
+                    $maxAge = $activity->activitable->maximal_age;
+
+                    if ($age < $minAge || $age > $maxAge) {
+                        throw ValidationException::withMessages([
+                            'user_id' => ['Idade inválida para este acampamento. A idade permitida é de ' . $minAge . ' a ' . $maxAge . ' anos.'],
+                        ]);
+                    }
+                } elseif ($activity->activitable_type === 'App\Models\Event') {
+                    $minAge = $activity->activitable->minimal_age;
+
+                    if ($age < $minAge) {
+                        throw ValidationException::withMessages([
+                            'user_id' => ['Idade inválida para este evento. A idade mínima é ' . $minAge . ' anos.'],
+                        ]);
+                    }
+                }
             }
 
-            $user = \App\Models\User::find($validated['user_id']);
-            $activity = \App\Models\Activity::with(['activitable', 'category'])->find($activityId);
-            
-            if ($user && $activity) {
-                if ($user->birthday) {
-                    $age = \Carbon\Carbon::parse($user->birthday)->age;
-                    
-                    if ($activity->activitable_type === 'App\Models\Camping') {
-                        $minAge = $activity->activitable->minimal_age;
-                        $maxAge = $activity->activitable->maximal_age;
-                        
-                        if ($age < $minAge || $age > $maxAge) {
-                            throw \Illuminate\Validation\ValidationException::withMessages([
-                                'user_id' => ['Idade inválida para este acampamento. A idade permitida é de ' . $minAge . ' a ' . $maxAge . ' anos.']
-                            ]);
-                        }
-                    } elseif ($activity->activitable_type === 'App\Models\Event') {
-                        $minAge = $activity->activitable->minimal_age;
-                        
-                        if ($age < $minAge) {
-                            throw \Illuminate\Validation\ValidationException::withMessages([
-                                'user_id' => ['Idade inválida para este evento. A idade mínima é ' . $minAge . ' anos.']
-                            ]);
-                        }
-                    }
-                }
+            if ($validated['subscription_type'] === 'Servo' && $activity->category) {
+                $categoryWeights = [
+                    'Acampamento Mirim' => 1,
+                    'FAC' => 2,
+                    'Acampamento Juvenil' => 3,
+                    'Acampamento Sênior' => 4,
+                    'Acampamento Casais' => 4,
+                ];
 
-                if ($validated['subscription_type'] === 'Servo' && $activity->category) {
-                    $categoryWeights = [
-                        'Acampamento Mirim' => 1,
-                        'FAC' => 2,
-                        'Acampamento Juvenil' => 3,
-                        'Acampamento Sênior' => 4,
-                        'Acampamento Casais' => 4,
-                    ];
+                $targetCategoryName = $activity->category->name;
 
-                    $targetCategoryName = $activity->category->name;
-                    
-                    if (array_key_exists($targetCategoryName, $categoryWeights)) {
-                        $targetWeight = $categoryWeights[$targetCategoryName];
-                        
-                        $validCategoryNames = array_keys(array_filter($categoryWeights, function($weight) use ($targetWeight) {
-                            return $weight >= $targetWeight;
-                        }));
+                if (array_key_exists($targetCategoryName, $categoryWeights)) {
+                    $targetWeight = $categoryWeights[$targetCategoryName];
 
-                        $hasValidParticipation = \App\Models\PreRegistration::where('user_id', $validated['user_id'])
-                            ->whereHas('campingPreRegistration', function($query) {
-                                $query->whereNotNull('selection_method_id')
-                                      ->where('is_quitter', false);
-                            })
-                            ->whereHas('activity.category', function($query) use ($validCategoryNames) {
-                                $query->whereIn('name', $validCategoryNames);
-                            })
-                            ->exists();
+                    $validCategoryNames = array_keys(array_filter($categoryWeights, function ($weight) use ($targetWeight) {
+                        return $weight >= $targetWeight;
+                    }));
 
-                        if (!$hasValidParticipation) {
-                            throw \Illuminate\Validation\ValidationException::withMessages([
-                                'subscription_type' => ['Para se inscrever como Servo, é necessário ter participado de um acampamento de mesma categoria ou superior.']
-                            ]);
-                        }
-                    }
-                }
-
-                if ($validated['subscription_type'] === 'Campista' && $activity->category) {
-                    $hasParticipatedAsCamper = \App\Models\PreRegistration::where('user_id', $validated['user_id'])
-                        ->where('subscription_type', 'Campista')
-                        ->whereHas('campingPreRegistration', function($query) {
+                    $hasValidParticipation = PreRegistration::where('user_id', $validated['user_id'])
+                        ->whereHas('campingPreRegistration', function ($query) {
                             $query->whereNotNull('selection_method_id')
                                   ->where('is_quitter', false);
                         })
-                        ->whereHas('activity', function($query) use ($activity) {
-                            $query->where('category_id', $activity->category_id);
+                        ->whereHas('activity.category', function ($query) use ($validCategoryNames) {
+                            $query->whereIn('name', $validCategoryNames);
                         })
                         ->exists();
 
-                    if ($hasParticipatedAsCamper) {
-                        throw \Illuminate\Validation\ValidationException::withMessages([
-                            'subscription_type' => ['Você já participou de um acampamento desta categoria como campista e não pode se inscrever novamente.']
+                    if (! $hasValidParticipation) {
+                        throw ValidationException::withMessages([
+                            'subscription_type' => ['Para se inscrever como Servo, é necessário ter participado de um acampamento de mesma categoria ou superior.'],
                         ]);
                     }
+                }
+            }
+
+            if ($validated['subscription_type'] === 'Campista' && $activity->category) {
+                $hasParticipatedAsCamper = PreRegistration::where('user_id', $validated['user_id'])
+                    ->where('subscription_type', 'Campista')
+                    ->whereHas('campingPreRegistration', function ($query) {
+                        $query->whereNotNull('selection_method_id')
+                              ->where('is_quitter', false);
+                    })
+                    ->whereHas('activity', function ($query) use ($activity) {
+                        $query->where('category_id', $activity->category_id);
+                    })
+                    ->exists();
+
+                if ($hasParticipatedAsCamper) {
+                    throw ValidationException::withMessages([
+                        'subscription_type' => ['Você já participou de um acampamento desta categoria como campista e não pode se inscrever novamente.'],
+                    ]);
                 }
             }
         }
 
         return DB::transaction(function () use ($validated, $activityId) {
-            // Create camping_pre_registration first (required FK)
             $campingPreReg = CampingPreRegistration::create([
                 'substitute_position' => null,
                 'is_quitter' => false,
@@ -200,7 +227,7 @@ class SubscriptionController extends Controller
             ]);
 
             return SubscriptionResource::make(
-                $preRegistration->load(['activity.activitable', 'activity.category', 'campingPreRegistration'])
+                $preRegistration->load(['activity.activitable', 'activity.category', 'campingPreRegistration', 'user'])
             );
         });
     }
@@ -208,10 +235,15 @@ class SubscriptionController extends Controller
     /**
      * Show a single subscription.
      */
-    public function show(PreRegistration $subscription): SubscriptionResource
+    public function show(Request $request, PreRegistration $subscription): SubscriptionResource
     {
+        $actor = $request->user();
+        if (! $this->isStaff($actor) && $subscription->user_id !== $actor->id) {
+            abort(403, 'Você não tem permissão para visualizar esta inscrição.');
+        }
+
         return SubscriptionResource::make(
-            $subscription->load(['activity.activitable', 'activity.category', 'campingPreRegistration'])
+            $subscription->load(['activity.activitable', 'activity.category', 'campingPreRegistration', 'user'])
         );
     }
 
@@ -220,6 +252,13 @@ class SubscriptionController extends Controller
      */
     public function update(Request $request, PreRegistration $subscription): SubscriptionResource
     {
+        $actor = $request->user();
+        $isStaff = $this->isStaff($actor);
+
+        if (! $isStaff && $subscription->user_id !== $actor->id) {
+            abort(403, 'Você não tem permissão para alterar esta inscrição.');
+        }
+
         $validated = $request->validate([
             'subscription_type' => ['sometimes', 'string', 'in:Servo,Campista,Participante'],
             'paid_the_fee' => ['sometimes', 'boolean'],
@@ -228,8 +267,17 @@ class SubscriptionController extends Controller
             'is_quitter' => ['sometimes', 'boolean'],
         ]);
 
+        // Usuário comum só pode registrar a própria desistência (is_quitter = true)
+        if (! $isStaff) {
+            $forbiddenKeys = array_diff(array_keys($validated), ['is_quitter']);
+            if (! empty($forbiddenKeys) || ($validated['is_quitter'] ?? null) !== true) {
+                abort(403, 'Você só tem permissão para registrar desistência da sua própria inscrição.');
+            }
+        }
+
         DB::transaction(function () use ($validated, $subscription) {
-            // Update pre_registration fields
+            $subscription->loadMissing(['activity', 'campingPreRegistration', 'user']);
+
             $preRegData = [];
             if (isset($validated['subscription_type'])) {
                 $preRegData['subscription_type'] = $validated['subscription_type'];
@@ -237,12 +285,15 @@ class SubscriptionController extends Controller
             if (isset($validated['paid_the_fee'])) {
                 $preRegData['is_fee_paid'] = $validated['paid_the_fee'];
             }
-            if (!empty($preRegData)) {
+            if (! empty($preRegData)) {
                 $subscription->update($preRegData);
             }
 
-            // Update camping_pre_registration fields
             if ($subscription->campingPreRegistration) {
+                $wasQuitterBefore = (bool) $subscription->campingPreRegistration->is_quitter;
+                $wasSelectedBefore = $subscription->campingPreRegistration->selection_method_id !== null;
+                $quitterSpouseId = $subscription->campingPreRegistration->spouse_id;
+
                 $campingData = [];
                 if (isset($validated['was_selected'])) {
                     if ($validated['was_selected']) {
@@ -253,95 +304,57 @@ class SubscriptionController extends Controller
                 } elseif (array_key_exists('selection_method_id', $validated)) {
                     $campingData['selection_method_id'] = $validated['selection_method_id'];
                 }
-                
+
                 if (isset($validated['is_quitter'])) {
                     $campingData['is_quitter'] = $validated['is_quitter'];
                 }
-                if (!empty($campingData)) {
+
+                if (! empty($campingData)) {
                     $subscription->campingPreRegistration->update($campingData);
                 }
 
                 $this->checkAndConfirmSubscription($subscription);
 
-                // Lógica de Desistência e Convocação de Remanescente
-                if (isset($validated['is_quitter']) && $validated['is_quitter'] === true && $subscription->subscription_type === 'Servo') {
-                    $sectorUser = DB::table('categories_sectors_users')
-                        ->where('user_id', $subscription->user_id)
-                        ->where('activity_id', $subscription->activity_id)
-                        ->first();
+                // Lógica de Desistência e Convocação Automática de Remanescente
+                $justQuit = isset($validated['is_quitter']) && $validated['is_quitter'] === true && ! $wasQuitterBefore;
 
-                    if ($sectorUser) {
-                        $sectorId = $sectorUser->categories_sectors_id;
-                        $pivot = DB::table('categories_sectors')->where('id', $sectorId)->first();
-                        $realSectorId = $pivot ? $pivot->sector_id : null;
-
-                        // Remove the quitter from the sector
-                        DB::table('categories_sectors_users')
-                            ->where('id', $sectorUser->id)
-                            ->delete();
-
-                        if ($realSectorId) {
-                            $allSubstitutes = PreRegistration::with(['campingPreRegistration', 'activity'])
-                                ->where('activity_id', $subscription->activity_id)
-                                ->where('subscription_type', 'Servo')
-                                ->whereHas('campingPreRegistration', function ($q) {
-                                    $q->whereNotNull('substitute_position')
-                                      ->where('is_quitter', false);
-                                })
-                                ->get()
-                                ->sortBy(function ($sub) {
-                                    return $sub->campingPreRegistration->substitute_position;
-                                });
-
-                            // Priority: Must have chosen this sector as 1st or 2nd option
-                            $nextSub = $allSubstitutes->first(function ($sub) use ($realSectorId) {
-                                return $sub->campingPreRegistration->sector_id == $realSectorId ||
-                                       $sub->campingPreRegistration->sector2_id == $realSectorId;
-                            });
-
-                            if ($nextSub) {
-                                // Mark substitute as selected
-                                $nextSub->campingPreRegistration->update([
-                                    'selection_method_id' => 1,
-                                    'substitute_position' => null,
-                                ]);
-
-                                // Insert substitute into the sector
-                                DB::table('categories_sectors_users')->insert([
-                                    'user_id' => $nextSub->user_id,
-                                    'categories_sectors_id' => $sectorId,
-                                    'activity_id' => $subscription->activity_id,
-                                    'is_coordinator' => false,
-                                    'created_at' => now(),
-                                    'updated_at' => now(),
-                                ]);
-
-                                // Notify substitute
-                                $activityName = $subscription->activity->name ?? 'Acampamento';
-                                $sectorName = DB::table('sectors')->where('id', $realSectorId)->value('name') ?? 'um setor';
-
-                                \App\Models\InboxMessage::create([
-                                    'user_id' => $nextSub->user_id,
-                                    'title' => 'Você foi convocado (Remanescente)!',
-                                    'content' => "Boas notícias! Uma vaga surgiu e você foi convocado(a) como Servo(a) no setor {$sectorName} para a atividade {$activityName}. Acesse a aba Minhas Inscrições para mais detalhes."
-                                ]);
-                            }
-                        }
+                if ($justQuit && $wasSelectedBefore) {
+                    if ($subscription->subscription_type === 'Servo') {
+                        $this->promoteNextServantSubstitute($subscription);
+                    } elseif ($subscription->subscription_type === 'Campista') {
+                        $this->promoteNextCamperSubstitute($subscription, $quitterSpouseId);
                     }
                 }
             }
         });
 
         return SubscriptionResource::make(
-            $subscription->load(['activity.activitable', 'activity.category', 'campingPreRegistration'])
+            $subscription->fresh()->load(['activity.activitable', 'activity.category', 'campingPreRegistration', 'user'])
         );
     }
 
     /**
-     * Delete a subscription.
+     * Delete a subscription (only allowed before selection, or by admin).
      */
-    public function destroy(PreRegistration $subscription): Response
+    public function destroy(Request $request, PreRegistration $subscription): Response
     {
+        $actor = $request->user();
+        $isStaff = $this->isStaff($actor);
+
+        if (! $isStaff && $subscription->user_id !== $actor->id) {
+            abort(403, 'Você não tem permissão para cancelar esta inscrição.');
+        }
+
+        $subscription->loadMissing('campingPreRegistration');
+        $wasSelected = $subscription->campingPreRegistration
+            && $subscription->campingPreRegistration->selection_method_id !== null;
+
+        if ($wasSelected && ! $actor->is_admin) {
+            throw ValidationException::withMessages([
+                'subscription' => ['Esta inscrição já foi selecionada. Utilize a opção "Desistir da Vaga" para liberar sua vaga ao próximo remanescente.'],
+            ]);
+        }
+
         DB::transaction(function () use ($subscription) {
             if ($subscription->campingPreRegistration) {
                 $subscription->campingPreRegistration->delete();
@@ -354,23 +367,34 @@ class SubscriptionController extends Controller
 
     public function pay(Request $request, PreRegistration $subscription): Response
     {
+        $actor = $request->user();
+        if (! $this->isStaff($actor) && $subscription->user_id !== $actor->id) {
+            abort(403, 'Você não tem permissão para registrar o pagamento desta inscrição.');
+        }
+
         $subscription->update(['is_fee_paid' => true]);
         $this->checkAndConfirmSubscription($subscription);
+
         return response()->noContent();
     }
 
-    public function uploadPhoto(Request $request, PreRegistration $subscription): Response
+    public function uploadPhoto(Request $request, PreRegistration $subscription): SubscriptionResource
     {
+        $actor = $request->user();
+        if (! $this->isStaff($actor) && $subscription->user_id !== $actor->id) {
+            abort(403, 'Você não tem permissão para enviar foto para esta inscrição.');
+        }
+
         $request->validate([
-            'photo' => ['required', 'image', 'max:5120'],
+            'photo' => ['required', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
         ]);
 
         $user = $subscription->user;
-        
-        if ($request->hasFile('photo')) {
+
+        if ($request->hasFile('photo') && $user) {
             $path = $request->file('photo')->store('photos', 'public');
             $user->update(['photo' => 'storage/' . $path]);
-            
+
             if ($subscription->campingPreRegistration) {
                 $subscription->campingPreRegistration->update(['has_taken_new_photo' => true]);
             }
@@ -378,7 +402,170 @@ class SubscriptionController extends Controller
 
         $this->checkAndConfirmSubscription($subscription);
 
-        return response()->noContent();
+        return SubscriptionResource::make(
+            $subscription->fresh()->load(['activity.activitable', 'activity.category', 'campingPreRegistration', 'user'])
+        );
+    }
+
+    private function promoteNextServantSubstitute(PreRegistration $subscription): void
+    {
+        $sectorUser = DB::table('categories_sectors_users')
+            ->where('user_id', $subscription->user_id)
+            ->where('activity_id', $subscription->activity_id)
+            ->whereNull('deleted_at')
+            ->first();
+
+        if (! $sectorUser) {
+            return;
+        }
+
+        $sectorId = $sectorUser->categories_sectors_id;
+        $pivot = DB::table('categories_sectors')->where('id', $sectorId)->first();
+        $realSectorId = $pivot ? $pivot->sector_id : null;
+
+        // Remove o desistente do setor
+        DB::table('categories_sectors_users')
+            ->where('id', $sectorUser->id)
+            ->delete();
+
+        if (! $realSectorId) {
+            return;
+        }
+
+        $allSubstitutes = PreRegistration::with(['campingPreRegistration', 'activity'])
+            ->where('activity_id', $subscription->activity_id)
+            ->where('subscription_type', 'Servo')
+            ->whereHas('campingPreRegistration', function ($q) {
+                $q->whereNotNull('substitute_position')
+                  ->whereNull('selection_method_id')
+                  ->where('is_quitter', false);
+            })
+            ->get()
+            ->sortBy(fn ($sub) => $sub->campingPreRegistration->substitute_position);
+
+        // Prioridade: quem escolheu este setor como 1ª ou 2ª opção
+        $nextSub = $allSubstitutes->first(function ($sub) use ($realSectorId) {
+            return $sub->campingPreRegistration->sector_id == $realSectorId ||
+                   $sub->campingPreRegistration->sector2_id == $realSectorId;
+        });
+
+        if (! $nextSub) {
+            return;
+        }
+
+        $nextSub->campingPreRegistration->update([
+            'selection_method_id' => 1,
+            'substitute_position' => null,
+        ]);
+
+        DB::table('categories_sectors_users')->insert([
+            'user_id' => $nextSub->user_id,
+            'categories_sectors_id' => $sectorId,
+            'activity_id' => $subscription->activity_id,
+            'is_coordinator' => false,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $activityName = $subscription->activity->name ?? 'Acampamento';
+        $sectorName = DB::table('sectors')->where('id', $realSectorId)->value('name') ?? 'um setor';
+
+        InboxMessage::create([
+            'user_id' => $nextSub->user_id,
+            'title' => 'Você foi convocado (Remanescente)!',
+            'content' => "Boas notícias! Uma vaga surgiu e você foi convocado(a) como Servo(a) no setor {$sectorName} para a atividade {$activityName}. Acesse a aba Minhas Inscrições para mais detalhes.",
+        ]);
+    }
+
+    private function promoteNextCamperSubstitute(PreRegistration $subscription, ?int $quitterSpouseId): void
+    {
+        $user = $subscription->user;
+        $isCouple = $quitterSpouseId !== null || ($user && (int) $user->marital_status_id === 2);
+
+        // Se era inscrição de casal, marca também a inscrição do cônjuge como desistente (se ainda ativa)
+        if ($quitterSpouseId) {
+            $spouseSub = PreRegistration::with('campingPreRegistration')
+                ->where('activity_id', $subscription->activity_id)
+                ->where('user_id', $quitterSpouseId)
+                ->where('subscription_type', 'Campista')
+                ->first();
+
+            if ($spouseSub && $spouseSub->campingPreRegistration && ! $spouseSub->campingPreRegistration->is_quitter) {
+                $spouseSub->campingPreRegistration->update(['is_quitter' => true]);
+            }
+        }
+
+        $substitutesQuery = PreRegistration::with(['campingPreRegistration', 'user', 'activity'])
+            ->where('activity_id', $subscription->activity_id)
+            ->where('subscription_type', 'Campista')
+            ->whereHas('campingPreRegistration', function ($q) {
+                $q->whereNotNull('substitute_position')
+                  ->whereNull('selection_method_id')
+                  ->where('is_quitter', false);
+            });
+
+        $allSubstitutes = $substitutesQuery->get()
+            ->sortBy(fn ($sub) => $sub->campingPreRegistration->substitute_position);
+
+        $nextSub = $allSubstitutes->first(function ($sub) use ($isCouple, $user) {
+            $subIsCouple = $sub->campingPreRegistration->spouse_id !== null
+                || ($sub->user && (int) $sub->user->marital_status_id === 2);
+
+            if ($isCouple) {
+                return $subIsCouple;
+            }
+
+            if ($subIsCouple) {
+                return false;
+            }
+
+            return ! $user || ! $sub->user || $sub->user->sex === $user->sex;
+        });
+
+        if (! $nextSub) {
+            return;
+        }
+
+        $activityName = $subscription->activity->name ?? 'Acampamento';
+
+        $nextSub->campingPreRegistration->update([
+            'selection_method_id' => 1,
+            'substitute_position' => null,
+        ]);
+
+        InboxMessage::create([
+            'user_id' => $nextSub->user_id,
+            'title' => 'Você foi convocado (Remanescente)!',
+            'content' => "Boas notícias! Uma vaga surgiu e você foi convocado(a) como Campista para a atividade {$activityName}. Acesse a aba Minhas Inscrições para prosseguir com sua inscrição.",
+        ]);
+
+        // Se o próximo remanescente for casal com cônjuge vinculado, convoca o cônjuge junto
+        $nextSpouseId = $nextSub->campingPreRegistration->spouse_id;
+        if ($nextSpouseId) {
+            $nextSpouseSub = PreRegistration::with('campingPreRegistration')
+                ->where('activity_id', $subscription->activity_id)
+                ->where('user_id', $nextSpouseId)
+                ->where('subscription_type', 'Campista')
+                ->first();
+
+            if (
+                $nextSpouseSub
+                && $nextSpouseSub->campingPreRegistration
+                && $nextSpouseSub->campingPreRegistration->selection_method_id === null
+                && ! $nextSpouseSub->campingPreRegistration->is_quitter
+            ) {
+                $nextSpouseSub->campingPreRegistration->update([
+                    'selection_method_id' => 1,
+                    'substitute_position' => null,
+                ]);
+
+                InboxMessage::create([
+                    'user_id' => $nextSpouseSub->user_id,
+                    'title' => 'Você foi convocado (Remanescente)!',
+                    'content' => "Boas notícias! Uma vaga de casal surgiu e você foi convocado(a) como Campista para a atividade {$activityName}. Acesse a aba Minhas Inscrições para prosseguir com sua inscrição.",
+                ]);
+            }
+        }
     }
 
     private function checkAndConfirmSubscription(PreRegistration $subscription): void
@@ -388,7 +575,7 @@ class SubscriptionController extends Controller
 
         $wasSelected = $subscription->campingPreRegistration && $subscription->campingPreRegistration->selection_method_id !== null;
         $paidFee = $subscription->is_fee_paid;
-        
+
         $hasPhoto = true;
         if ($isCamping) {
             $hasPhoto = $subscription->campingPreRegistration && $subscription->campingPreRegistration->has_taken_new_photo;
@@ -396,17 +583,17 @@ class SubscriptionController extends Controller
 
         $activityName = $subscription->activity->name ?? 'Acampamento';
         $content = "Sua inscrição para a atividade {$activityName} foi aprovada e confirmada! Acesse a aba Minhas Inscrições e clique em 'Prosseguir com a inscrição' para preencher o formulário obrigatório.";
-        
-        $alreadySent = \App\Models\InboxMessage::where('user_id', $subscription->user_id)
+
+        $alreadySent = InboxMessage::where('user_id', $subscription->user_id)
             ->where('title', 'Formulário de Inscrição Disponível')
             ->where('content', $content)
             ->exists();
 
-        if ($wasSelected && $paidFee && $hasPhoto && !$alreadySent) {
-            \App\Models\InboxMessage::create([
+        if ($wasSelected && $paidFee && $hasPhoto && ! $alreadySent) {
+            InboxMessage::create([
                 'user_id' => $subscription->user_id,
                 'title' => 'Formulário de Inscrição Disponível',
-                'content' => $content
+                'content' => $content,
             ]);
         }
     }
@@ -429,7 +616,7 @@ class SubscriptionController extends Controller
         ]);
 
         $activityName = $subscription->activity->name ?? 'Acampamento';
-        \App\Models\InboxMessage::create([
+        InboxMessage::create([
             'user_id' => $subscription->user_id,
             'title' => 'Formulário Devolvido',
             'content' => "Seu formulário para a atividade {$activityName} foi devolvido para correção.\n\n{$validated['return_instructions']}.\n\nAcesse a aba 'Minhas Inscrições' para alterar seu formulário.",

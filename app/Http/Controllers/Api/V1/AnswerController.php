@@ -13,10 +13,22 @@ class AnswerController extends Controller
      */
     public function index(Request $request)
     {
+        $user = $request->user();
+        $isStaff = $user && ($user->is_admin || $user->is_counselor);
+
         $query = Answer::with('question');
         if ($request->has('pre_registration_id')) {
-            $query->where('pre_registration_id', $request->pre_registration_id);
+            $preReg = \App\Models\PreRegistration::findOrFail($request->pre_registration_id);
+            if (! $isStaff && $preReg->user_id !== $user->id) {
+                abort(403, 'Você não tem permissão para visualizar estas respostas.');
+            }
+            $query->where('pre_registration_id', $preReg->id);
+        } elseif (! $isStaff) {
+            $query->whereHas('preRegistration', function ($q) use ($user) {
+                $q->where('user_id', $user->id);
+            });
         }
+
         return response()->json(['data' => $query->get()]);
     }
 
