@@ -15,6 +15,12 @@ class UpdateUserRequest extends FormRequest
 
     protected function prepareForValidation(): void
     {
+        if ($this->has('phone')) {
+            $this->merge([
+                'phone' => preg_replace('/\D/', '', (string) $this->input('phone')),
+            ]);
+        }
+
         if (is_array($this->input('address'))) {
             $address = $this->input('address');
 
@@ -55,7 +61,7 @@ class UpdateUserRequest extends FormRequest
             'name' => ['sometimes', 'required', 'string', 'max:255'],
             'birthday' => ['sometimes', 'required', 'date'],
             'sex' => ['sometimes', 'required', Rule::enum(Sex::class)],
-            'phone' => ['sometimes', 'required', 'string', 'max:20'],
+            'phone' => ['sometimes', 'required', 'string', 'regex:/^\d{10,11}$/'],
             'email' => ['sometimes', 'required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($this->route('user'))],
             'is_counselor' => ['sometimes', 'required', 'boolean'],
             'is_admin' => ['sometimes', 'required', 'boolean'],
@@ -69,6 +75,16 @@ class UpdateUserRequest extends FormRequest
             'address.complement' => ['nullable', 'string', 'max:255'],
             'address.neighborhood' => ['required_with:address', 'string', 'max:255'],
             'address.city' => ['required_with:address', 'string', 'max:255'],
+        ];
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function messages(): array
+    {
+        return [
+            'phone.regex' => 'O número de telefone deve conter 10 ou 11 dígitos (com DDD).',
         ];
     }
 }

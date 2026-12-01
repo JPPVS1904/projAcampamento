@@ -15,6 +15,12 @@ class StoreUserRequest extends FormRequest
 
     protected function prepareForValidation(): void
     {
+        if ($this->has('phone')) {
+            $this->merge([
+                'phone' => preg_replace('/\D/', '', (string) $this->input('phone')),
+            ]);
+        }
+
         if (is_array($this->input('address'))) {
             $address = $this->input('address');
 
@@ -53,7 +59,7 @@ class StoreUserRequest extends FormRequest
             'name' => ['required', 'string', 'max:255'],
             'birthday' => ['required', 'date'],
             'sex' => ['required', Rule::enum(Sex::class)],
-            'phone' => ['required', 'string', 'max:20'],
+            'phone' => ['required', 'string', 'regex:/^\d{10,11}$/'],
             'email' => ['required', 'email', 'max:255', 'unique:users,email'],
             'photo' => ['nullable', 'string'],
             'password' => ['required', 'string', 'min:8'],
@@ -65,6 +71,16 @@ class StoreUserRequest extends FormRequest
             'address.complement' => ['nullable', 'string', 'max:255'],
             'address.neighborhood' => ['required', 'string', 'max:255'],
             'address.city' => ['required', 'string', 'max:255'],
+        ];
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function messages(): array
+    {
+        return [
+            'phone.regex' => 'O número de telefone deve conter 10 ou 11 dígitos (com DDD).',
         ];
     }
 }
