@@ -36,7 +36,9 @@ class UpdateUserRequest extends FormRequest
                 }
             } else {
                 $address['number'] = $number;
-                $address['complement'] = $complement !== '' ? $complement : null;
+                $cleanedComplement = preg_replace('/^SN(?:\s*,\s*|\s*$)/i', '', $complement);
+                $cleanedComplement = trim((string) $cleanedComplement);
+                $address['complement'] = $cleanedComplement !== '' ? $cleanedComplement : null;
             }
 
             $this->merge(['address' => $address]);
@@ -49,7 +51,7 @@ class UpdateUserRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'cpf' => ['sometimes', 'required', 'string', 'max:14'],
+            'cpf' => ['sometimes', 'required', 'string', 'max:14', Rule::unique('users', 'cpf')->ignore($this->route('user'))],
             'name' => ['sometimes', 'required', 'string', 'max:255'],
             'birthday' => ['sometimes', 'required', 'date'],
             'sex' => ['sometimes', 'required', Rule::enum(Sex::class)],

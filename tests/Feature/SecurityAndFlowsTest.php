@@ -281,3 +281,154 @@ test('desistencia de campista selecionado convoca automaticamente proximo remane
         ->where('title', 'Você foi convocado (Remanescente)!')
         ->exists())->toBeTrue();
 });
+
+test('edicao de perfil limpa prefixo SN ao informar numero e valida CPF unico para admin', function () {
+    $user = createTestUser();
+    $other = createTestUser();
+    $admin = createTestUser(['is_admin' => true]);
+
+    Sanctum::actingAs($user);
+
+    // Salva sem número -> gera "SN, Apto 12"
+    $this->putJson("/api/v1/users/{$user->id}", [
+        'address' => [
+            'cep' => '78850-000',
+            'street' => 'Rua A',
+            'number' => '',
+            'complement' => 'Apto 12',
+            'neighborhood' => 'Centro',
+            'city' => 'Primavera do Leste',
+        ],
+    ])->assertStatus(200)
+        ->assertJsonPath('data.address.number', null)
+        ->assertJsonPath('data.address.complement', 'SN, Apto 12');
+
+    // Informa número depois -> limpa prefixo "SN, " automaticamente
+    $this->putJson("/api/v1/users/{$user->id}", [
+        'address' => [
+            'cep' => '78850-000',
+            'street' => 'Rua A',
+            'number' => '415',
+            'complement' => 'SN, Apto 12',
+            'neighborhood' => 'Centro',
+            'city' => 'Primavera do Leste',
+        ],
+    ])->assertStatus(200)
+        ->assertJsonPath('data.address.number', '415')
+        ->assertJsonPath('data.address.complement', 'Apto 12');
+
+    // Admin tentando duplicar CPF recebe 422 limpo em vez de erro SQL
+    Sanctum::actingAs($admin);
+    $this->putJson("/api/v1/users/{$user->id}", [
+        'cpf' => $other->cpf,
+    ])->assertStatus(422)
+        ->assertJsonValidationErrors(['cpf']);
+});
+
+test('sorteio de casais sorteia pares vinculados juntos e rejeicao na revisao convoca remanescente', function () {
+    $admin = createTestUser(['is_admin' => true]);
+    $counselor = createTestUser(['is_counselor' => true]);
+    $activity = createTestCampingActivity($this->category);
+    $activity->activitable->update([
+        'planned_man_vacancies' => 0,
+        'planned_woman_vacancies' => 0,
+        'planned_couple_vacancies' => 1,
+        'raffle_total_vacancies' => 2,
+    ]);
+
+    // Casal 1
+    $h1 = createTestUser(['sex' => 'M', 'marital_status_id' => $this->casado->id]);
+    $w1 = createTestUser(['sex' => 'F', 'marital_status_id' => $this->casado->id]);
+    // Casal 2
+    $h2 = createTestUser(['sex' => 'M', 'marital_status_id' => $this->casado->id]);
+    $w2 = createTestUser(['sex' => 'F', 'marital_status_id' => $this->casado->id]);
+
+    $pair1A = CampingPreRegistration::create(['spouse_id' => $w1->id, 'is_quitter' => false]);
+    $pair1B = CampingPreRegistration::create(['spouse_id' => $h1->id, 'is_quitter' => false]);
+    $sub1A = PreRegistration::create([
+        'subscription_type' => 'Campista', 'is_fee_paid' => false,
+        'user_id' => $h1->id, 'activity_id' => $activity->id, 'camping_pre_registration_id' => $pair1A->id,
+    ]);
+    $sub1B = PreRegistration::create([
+        'subscription_type' => 'Campista', 'is_fee_paid' => false,
+        'user_id' => $w1->id, 'activity_id' => $activity->id, 'camping_pre_registration_id' => $pair1B->id,
+    ]);
+
+    $pair2A = CampingPreRegistration::create(['spouse_id' => $w2->id, 'is_quitter' => false]);
+    $pair2B = CampingPreRegistration::create(['spouse_id' => $h2->id, 'is_quitter' => false]);
+    $sub2A = PreRegistration::create([
+        'subscription_type' => 'Campista', 'is_fee_paid' => false,
+        'user_id' => $h2->id, 'activity_id' => $activity->id, 'camping_pre_registration_id' => $pair2A->id,
+    ]);
+    $sub2B = PreRegistration::create([
+        'subscription_type' => 'Campista', 'is_fee_paid' => false,
+        'user_id' => $w2->id, 'activity_id' => $activity->id, 'camping_pre_registration_id' => $pair2B->id,
+    ]);
+
+    Sanctum::actingAs($admin);
+    $this->postJson("/api/v1/raffles/{$activity->id}/campers")
+        ->assertStatus(200)
+        ->assertJsonPath('data.couple.selected', 2)
+        ->assertJsonPath('data.couple.substitutes', 2);
+
+    // Não permite sortear novamente
+    $this->postJson("/api/v1/raffles/{$activity->id}/campers")->assertStatus(422);
+
+    $pair1A->refresh();
+    $pair1B->refresh();
+    $pair2A->refresh();
+    $pair2B->refresh();
+
+    // Cada casal foi mantido indivisível (ambos sorteados ou ambos remanescentes)
+    expect($pair1A->selection_method_id)->toBe($pair1B->selection_method_id);
+    expect($pair2A->selection_method_id)->toBe($pair2B->selection_method_id);
+    expect($pair1A->selection_method_id !== null)->not->toBe($pair2A->selection_method_id !== null);
+
+    // Rejeitar o casal sorteado na revisão deve convocar automaticamente o casal remanescente
+    $selectedSub = $pair1A->selection_method_id !== null ? $sub1A : $sub2A;
+    $waitingPairA = $pair1A->selection_method_id !== null ? $pair2A : $pair1A;
+    $waitingPairB = $pair1A->selection_method_id !== null ? $pair2B : $pair1B;
+
+    Sanctum::actingAs($counselor);
+    $this->postJson("/api/v1/reviews/{$selectedSub->id}/reject")->assertStatus(200);
+
+    $waitingPairA->refresh();
+    $waitingPairB->refresh();
+    expect($waitingPairA->selection_method_id)->toBe($this->raffleMethod->id);
+    expect($waitingPairB->selection_method_id)->toBe($this->raffleMethod->id);
+    expect($waitingPairA->substitute_position)->toBeNull();
+    expect($waitingPairB->substitute_position)->toBeNull();
+});
+
+test('bloqueia inscricao em atividade encerrada e revalida idade no aceite de convite de casal', function () {
+    $pastActivity = createTestCampingActivity($this->category);
+    $pastActivity->update([
+        'start_date' => now()->subDays(20),
+        'duration_days' => 4,
+    ]);
+
+    $user = createTestUser(['birthday' => '2002-01-10', 'sex' => 'M']);
+    Sanctum::actingAs($user);
+
+    $this->postJson('/api/v1/subscriptions', [
+        'subscription_type' => 'Campista',
+        'activity_id' => $pastActivity->id,
+    ])->assertStatus(422)
+        ->assertJsonValidationErrors(['activity_id']);
+
+    // Convite de casal onde um cônjuge está fora da faixa etária (18..24) deve falhar no aceite
+    $openActivity = createTestCampingActivity($this->category);
+    $olderSpouse = createTestUser(['birthday' => '1980-03-10', 'sex' => 'F']);
+
+    $invRes = $this->postJson('/api/v1/couple-invitations', [
+        'activity_id' => $openActivity->id,
+        'spouse_cpf' => $olderSpouse->cpf,
+    ])->assertStatus(201);
+
+    $invitationId = $invRes->json('data.id');
+
+    Sanctum::actingAs($olderSpouse);
+    $this->postJson("/api/v1/couple-invitations/{$invitationId}/accept")
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['activity_id']);
+});

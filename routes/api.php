@@ -32,8 +32,12 @@ Route::model('subscription', PreRegistration::class);
 
 Route::prefix('v1')->name('api.v1.')->group(function () {
     // Rotas públicas
-    Route::post('/register', [AuthController::class, 'register'])->name('register');
-    Route::post('/login', [AuthController::class, 'login'])->name('login');
+    Route::post('/register', [AuthController::class, 'register'])
+        ->middleware('throttle:10,1')
+        ->name('register');
+    Route::post('/login', [AuthController::class, 'login'])
+        ->middleware('throttle:10,1')
+        ->name('login');
     Route::get('/public/activities', [ActivityController::class, 'publicIndex'])->name('public.activities.index');
     Route::get('/public/products', [ProductController::class, 'publicIndex'])->name('public.products.index');
     Route::get('/marital-statuses', [MaritalStatusController::class, 'index'])->name('marital-statuses.index');
@@ -83,7 +87,9 @@ Route::prefix('v1')->name('api.v1.')->group(function () {
         Route::delete('inbox-messages/{id}', [InboxMessageController::class, 'destroy'])->name('inbox-messages.destroy');
 
         // Convites de casal
-        Route::post('couple-invitations', [CoupleInvitationController::class, 'store'])->name('couple-invitations.store');
+        Route::post('couple-invitations', [CoupleInvitationController::class, 'store'])
+            ->middleware('throttle:20,1')
+            ->name('couple-invitations.store');
         Route::post('couple-invitations/{id}/accept', [CoupleInvitationController::class, 'accept'])->name('couple-invitations.accept');
         Route::post('couple-invitations/{id}/reject', [CoupleInvitationController::class, 'reject'])->name('couple-invitations.reject');
 

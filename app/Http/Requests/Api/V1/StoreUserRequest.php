@@ -55,7 +55,6 @@ class StoreUserRequest extends FormRequest
             'sex' => ['required', Rule::enum(Sex::class)],
             'phone' => ['required', 'string', 'max:20'],
             'email' => ['required', 'email', 'max:255', 'unique:users,email'],
-            'is_counselor' => ['sometimes', 'boolean'],
             'photo' => ['nullable', 'string'],
             'password' => ['required', 'string', 'min:8'],
             'marital_status_id' => ['required', 'integer', 'exists:marital_statuses,id'],

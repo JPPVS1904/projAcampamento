@@ -34,8 +34,12 @@ class CoupleInvitationController extends Controller
             ]);
         }
 
-        // Buscar usuário cônjuge
-        $invitee = User::whereRaw("REGEXP_REPLACE(cpf, '[^0-9]', '') = ?", [$spouseCpfClean])->first();
+        // Buscar usuário cônjuge (compatível com MariaDB/MySQL e SQLite)
+        if (DB::getDriverName() === 'sqlite') {
+            $invitee = User::whereRaw("REPLACE(REPLACE(REPLACE(cpf, '.', ''), '-', ''), ' ', '') = ?", [$spouseCpfClean])->first();
+        } else {
+            $invitee = User::whereRaw("REGEXP_REPLACE(cpf, '[^0-9]', '') = ?", [$spouseCpfClean])->first();
+        }
 
         if (!$invitee) {
             throw ValidationException::withMessages([
@@ -132,6 +136,64 @@ class CoupleInvitationController extends Controller
         }
 
         return DB::transaction(function () use ($invitation) {
+            $activity = Activity::with(['activitable', 'category'])->find($invitation->activity_id);
+            if (! $activity) {
+                throw ValidationException::withMessages([
+                    'activity_id' => ['Esta atividade não está mais disponível.'],
+                ]);
+            }
+
+            if ($activity->start_date) {
+                $activityEnd = \Carbon\Carbon::parse($activity->start_date)->addDays((int) ($activity->duration_days ?? 0));
+                if ($activityEnd->lt(now())) {
+                    throw ValidationException::withMessages([
+                        'activity_id' => ['Esta atividade já foi encerrada e não aceita novas inscrições.'],
+                    ]);
+                }
+            }
+
+            $alreadySubscribed = PreRegistration::where('activity_id', $invitation->activity_id)
+                ->whereIn('user_id', [$invitation->inviter_id, $invitation->invitee_id])
+                ->exists();
+
+            if ($alreadySubscribed) {
+                throw ValidationException::withMessages([
+                    'activity_id' => ['Um dos cônjuges já possui inscrição ativa para esta atividade.'],
+                ]);
+            }
+
+            $spouses = User::whereIn('id', [$invitation->inviter_id, $invitation->invitee_id])->get();
+            foreach ($spouses as $spouse) {
+                if ($spouse->birthday && $activity->activitable_type === 'App\Models\Camping' && $activity->activitable) {
+                    $age = \Carbon\Carbon::parse($spouse->birthday)->age;
+                    $minAge = $activity->activitable->minimal_age;
+                    $maxAge = $activity->activitable->maximal_age;
+                    if ($age < $minAge || $age > $maxAge) {
+                        throw ValidationException::withMessages([
+                            'activity_id' => ["Idade inválida para este acampamento ({$spouse->name}). A idade permitida é de {$minAge} a {$maxAge} anos."],
+                        ]);
+                    }
+                }
+
+                if ($activity->category_id) {
+                    $hasParticipatedAsCamper = PreRegistration::where('user_id', $spouse->id)
+                        ->where('subscription_type', 'Campista')
+                        ->whereHas('campingPreRegistration', function ($q) {
+                            $q->whereNotNull('selection_method_id')->where('is_quitter', false);
+                        })
+                        ->whereHas('activity', function ($q) use ($activity) {
+                            $q->where('category_id', $activity->category_id);
+                        })
+                        ->exists();
+
+                    if ($hasParticipatedAsCamper) {
+                        throw ValidationException::withMessages([
+                            'activity_id' => ["{$spouse->name} já participou de um acampamento desta categoria como campista e não pode se inscrever novamente."],
+                        ]);
+                    }
+                }
+            }
+
             $invitation->update(['status' => 'accepted']);
 
             $campingPreRegInviter = CampingPreRegistration::create([
@@ -170,8 +232,7 @@ class CoupleInvitationController extends Controller
                 'camping_pre_registration_id' => $campingPreRegInvitee->id,
             ]);
 
-            $activity = Activity::find($invitation->activity_id);
-            $activityName = $activity ? $activity->name : 'Acampamento';
+            $activityName = $activity->name ?: 'Acampamento';
 
             InboxMessage::create([
                 'user_id' => $invitation->inviter_id,

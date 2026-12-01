@@ -5,13 +5,24 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\Activity;
 use App\Models\Camping;
+use App\Models\MaritalStatus;
 use App\Models\PreRegistration;
+use App\Models\SelectionMethod;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class RaffleController extends Controller
 {
+    private function resolveRaffleSelectionMethodId(): int
+    {
+        return (int) (SelectionMethod::where('method', 'like', '%Sorteio%')->value('id') ?? 1);
+    }
+
+    private function resolveMarriedStatusId(): int
+    {
+        return (int) (MaritalStatus::where('title', 'like', 'Casado%')->value('id') ?? 2);
+    }
     /**
      * List active campings with their raffle status.
      */
@@ -109,64 +120,70 @@ class RaffleController extends Controller
      */
     public function raffleCampers(Request $request, int $activityId): JsonResponse
     {
-        $activity = Activity::with('activitable')->findOrFail($activityId);
+        return DB::transaction(function () use ($activityId) {
+            $activity = Activity::where('id', $activityId)
+                ->lockForUpdate()
+                ->with('activitable')
+                ->firstOrFail();
 
-        if ($activity->activitable_type !== Camping::class) {
-            return response()->json(['message' => 'Esta atividade não é um acampamento.'], 422);
-        }
+            if ($activity->activitable_type !== Camping::class) {
+                return response()->json(['message' => 'Esta atividade não é um acampamento.'], 422);
+            }
 
-        $camping = $activity->activitable;
+            $camping = $activity->activitable;
 
-        // Check if raffle date has arrived
-        if (now()->lt($camping->raffle_camper_date)) {
-            return response()->json(['message' => 'A data do sorteio de campistas ainda não chegou.'], 422);
-        }
+            // Check if raffle date has arrived
+            if (now()->lt($camping->raffle_camper_date)) {
+                return response()->json(['message' => 'A data do sorteio de campistas ainda não chegou.'], 422);
+            }
 
-        // Check if raffle was already done
-        $alreadySelected = PreRegistration::where('activity_id', $activityId)
-            ->where('subscription_type', 'Campista')
-            ->whereHas('campingPreRegistration', function ($q) {
-                $q->whereNotNull('selection_method_id');
-            })
-            ->count();
+            // Check if raffle was already done (inside transaction lock)
+            $alreadySelected = PreRegistration::where('activity_id', $activityId)
+                ->where('subscription_type', 'Campista')
+                ->whereHas('campingPreRegistration', function ($q) {
+                    $q->whereNotNull('selection_method_id');
+                })
+                ->count();
 
-        if ($alreadySelected > 0) {
-            return response()->json(['message' => 'O sorteio de campistas já foi realizado para este acampamento.'], 422);
-        }
+            if ($alreadySelected > 0) {
+                return response()->json(['message' => 'O sorteio de campistas já foi realizado para este acampamento.'], 422);
+            }
 
-        return DB::transaction(function () use ($activityId, $camping, $activity) {
             // Get all camper pre-registrations with user data
             $allCamperSubs = PreRegistration::with(['user', 'campingPreRegistration'])
                 ->where('activity_id', $activityId)
                 ->where('subscription_type', 'Campista')
                 ->get();
 
-            // Married status IDs — married users are treated as "couple"
-            // marital_status_id = 2 is typically "Casado(a)" based on CakePHP schema
-            $marriedStatusId = 2;
+            $marriedStatusId = $this->resolveMarriedStatusId();
+            $selectionMethodId = $this->resolveRaffleSelectionMethodId();
 
-            // Separate subscribers by type
-            $maleSingles = $allCamperSubs->filter(function ($sub) use ($marriedStatusId) {
-                return $sub->user &&
-                    $sub->user->sex === 'M' &&
-                    $sub->user->marital_status_id != $marriedStatusId;
-            });
-
-            $femaleSingles = $allCamperSubs->filter(function ($sub) use ($marriedStatusId) {
-                return $sub->user &&
-                    $sub->user->sex === 'F' &&
-                    $sub->user->marital_status_id != $marriedStatusId;
-            });
-
+            // Separate subscribers by type (explicit spouse_id or married status => couple)
             $couples = $allCamperSubs->filter(function ($sub) use ($marriedStatusId) {
-                return $sub->user &&
-                    $sub->user->marital_status_id == $marriedStatusId;
+                return $sub->user && (
+                    ($sub->campingPreRegistration && $sub->campingPreRegistration->spouse_id !== null)
+                    || (int) $sub->user->marital_status_id === $marriedStatusId
+                );
+            });
+
+            $coupleSubIds = $couples->pluck('id');
+
+            $maleSingles = $allCamperSubs->filter(function ($sub) use ($coupleSubIds) {
+                return $sub->user
+                    && ! $coupleSubIds->contains($sub->id)
+                    && $sub->user->sex === 'M';
+            });
+
+            $femaleSingles = $allCamperSubs->filter(function ($sub) use ($coupleSubIds) {
+                return $sub->user
+                    && ! $coupleSubIds->contains($sub->id)
+                    && $sub->user->sex === 'F';
             });
 
             $results = [
-                'male' => $this->selectByRaffle($maleSingles, $camping->planned_man_vacancies, $activity),
-                'female' => $this->selectByRaffle($femaleSingles, $camping->planned_woman_vacancies, $activity),
-                'couple' => $this->selectByRaffle($couples, $camping->planned_couple_vacancies, $activity),
+                'male' => $this->selectByRaffle($maleSingles, $camping->planned_man_vacancies, $activity, $selectionMethodId),
+                'female' => $this->selectByRaffle($femaleSingles, $camping->planned_woman_vacancies, $activity, $selectionMethodId),
+                'couple' => $this->selectCouplesByRaffle($couples, $camping->planned_couple_vacancies, $activity, $selectionMethodId),
             ];
 
             $totalSelected = $results['male']['selected'] + $results['female']['selected'] + $results['couple']['selected'];
@@ -188,36 +205,41 @@ class RaffleController extends Controller
      */
     public function raffleServants(Request $request, int $activityId): JsonResponse
     {
-        $activity = Activity::with(['activitable', 'category.sectors'])->findOrFail($activityId);
+        return DB::transaction(function () use ($activityId) {
+            $activity = Activity::where('id', $activityId)
+                ->lockForUpdate()
+                ->with(['activitable', 'category.sectors'])
+                ->firstOrFail();
 
-        if ($activity->activitable_type !== Camping::class) {
-            return response()->json(['message' => 'Esta atividade não é um acampamento.'], 422);
-        }
+            if ($activity->activitable_type !== Camping::class) {
+                return response()->json(['message' => 'Esta atividade não é um acampamento.'], 422);
+            }
 
-        $camping = $activity->activitable;
+            $camping = $activity->activitable;
 
-        // Check if raffle date has arrived
-        if (now()->lt($camping->raffle_servant_date)) {
-            return response()->json(['message' => 'A data do sorteio de servos ainda não chegou.'], 422);
-        }
+            // Check if raffle date has arrived
+            if (now()->lt($camping->raffle_servant_date)) {
+                return response()->json(['message' => 'A data do sorteio de servos ainda não chegou.'], 422);
+            }
 
-        // Check if raffle was already done
-        $alreadySelected = PreRegistration::where('activity_id', $activityId)
-            ->where('subscription_type', 'Servo')
-            ->whereHas('campingPreRegistration', function ($q) {
-                $q->whereNotNull('selection_method_id');
-            })
-            ->count();
+            // Check if raffle was already done (inside transaction lock)
+            $alreadySelected = PreRegistration::where('activity_id', $activityId)
+                ->where('subscription_type', 'Servo')
+                ->whereHas('campingPreRegistration', function ($q) {
+                    $q->whereNotNull('selection_method_id');
+                })
+                ->count();
 
-        if ($alreadySelected > 0) {
-            return response()->json(['message' => 'O sorteio de servos já foi realizado para este acampamento.'], 422);
-        }
+            if ($alreadySelected > 0) {
+                return response()->json(['message' => 'O sorteio de servos já foi realizado para este acampamento.'], 422);
+            }
 
-        if (!$activity->category) {
-            return response()->json(['message' => 'A atividade não possui categoria definida.'], 422);
-        }
+            if (!$activity->category) {
+                return response()->json(['message' => 'A atividade não possui categoria definida.'], 422);
+            }
 
-        return DB::transaction(function () use ($activityId, $activity) {
+            $selectionMethodId = $this->resolveRaffleSelectionMethodId();
+
             // Get all servant pre-registrations
             $allServantSubs = PreRegistration::with(['user', 'campingPreRegistration'])
                 ->where('activity_id', $activityId)
@@ -294,7 +316,7 @@ class RaffleController extends Controller
                     $sub = $allServantSubs->firstWhere('id', $preRegId);
                     if ($sub && $sub->campingPreRegistration) {
                         $sub->campingPreRegistration->update([
-                            'selection_method_id' => 1, // 1 = Sorteio
+                            'selection_method_id' => $selectionMethodId,
                             'substitute_position' => null,
                         ]);
                     }
@@ -360,7 +382,7 @@ class RaffleController extends Controller
     /**
      * Select random subscribers and mark them as selected.
      */
-    private function selectByRaffle($subscribers, int $vacancies, Activity $activity): array
+    private function selectByRaffle($subscribers, int $vacancies, Activity $activity, int $selectionMethodId): array
     {
         $shuffled = $subscribers->shuffle();
         $selected = $shuffled->take($vacancies);
@@ -370,10 +392,10 @@ class RaffleController extends Controller
         foreach ($selected as $sub) {
             if ($sub->campingPreRegistration) {
                 $sub->campingPreRegistration->update([
-                    'selection_method_id' => 1, // 1 = Sorteio
+                    'selection_method_id' => $selectionMethodId,
                     'substitute_position' => null,
                 ]);
-                
+
                 if ($sub->user_id) {
                     \App\Models\InboxMessage::create([
                         'user_id' => $sub->user_id,
@@ -398,6 +420,81 @@ class RaffleController extends Controller
             'subscribers' => $subscribers->count(),
             'selected' => $selected->count(),
             'substitutes' => $substitutes->count(),
+        ];
+    }
+
+    /**
+     * Select couples as indivisible pairs (linked by spouse_id) so spouses are never split.
+     */
+    private function selectCouplesByRaffle($couples, int $vacancies, Activity $activity, int $selectionMethodId): array
+    {
+        $byUserId = $couples->keyBy('user_id');
+        $visited = [];
+        $units = collect();
+
+        foreach ($couples as $sub) {
+            if (isset($visited[$sub->id])) {
+                continue;
+            }
+
+            $pair = collect([$sub]);
+            $visited[$sub->id] = true;
+
+            $spouseId = $sub->campingPreRegistration?->spouse_id;
+            if ($spouseId && $byUserId->has($spouseId)) {
+                $spouseSub = $byUserId->get($spouseId);
+                if (! isset($visited[$spouseSub->id])) {
+                    $pair->push($spouseSub);
+                    $visited[$spouseSub->id] = true;
+                }
+            }
+
+            $units->push($pair);
+        }
+
+        $shuffledUnits = $units->shuffle();
+        $selectedUnits = $shuffledUnits->take($vacancies);
+        $substituteUnits = $shuffledUnits->slice($vacancies)->values();
+
+        $selectedCount = 0;
+        foreach ($selectedUnits as $unit) {
+            foreach ($unit as $sub) {
+                if ($sub->campingPreRegistration) {
+                    $sub->campingPreRegistration->update([
+                        'selection_method_id' => $selectionMethodId,
+                        'substitute_position' => null,
+                    ]);
+                    $selectedCount++;
+
+                    if ($sub->user_id) {
+                        \App\Models\InboxMessage::create([
+                            'user_id' => $sub->user_id,
+                            'title' => 'Você foi sorteado!',
+                            'content' => "Parabéns! Vocês foram sorteados(as) como casal Campista para a atividade {$activity->name}. Acesse a aba Minhas Inscrições para realizar o pagamento e confirmar sua vaga.",
+                        ]);
+                    }
+                }
+            }
+        }
+
+        $substituteCount = 0;
+        foreach ($substituteUnits as $index => $unit) {
+            $position = $index + 1;
+            foreach ($unit as $sub) {
+                if ($sub->campingPreRegistration) {
+                    $sub->campingPreRegistration->update([
+                        'substitute_position' => $position,
+                    ]);
+                    $substituteCount++;
+                }
+            }
+        }
+
+        return [
+            'vacancies' => $vacancies,
+            'subscribers' => $couples->count(),
+            'selected' => $selectedCount,
+            'substitutes' => $substituteCount,
         ];
     }
 

@@ -7,7 +7,9 @@ use App\Http\Resources\V1\SubscriptionResource;
 use App\Models\Activity;
 use App\Models\CampingPreRegistration;
 use App\Models\InboxMessage;
+use App\Models\MaritalStatus;
 use App\Models\PreRegistration;
+use App\Models\SelectionMethod;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -20,6 +22,16 @@ class SubscriptionController extends Controller
     private function isStaff(?User $user): bool
     {
         return (bool) ($user && ($user->is_admin || $user->is_counselor));
+    }
+
+    private function resolveRaffleSelectionMethodId(): int
+    {
+        return (int) (SelectionMethod::where('method', 'like', '%Sorteio%')->value('id') ?? 1);
+    }
+
+    private function resolveMarriedStatusId(): int
+    {
+        return (int) (MaritalStatus::where('title', 'like', 'Casado%')->value('id') ?? 2);
     }
 
     /**
@@ -124,6 +136,21 @@ class SubscriptionController extends Controller
 
         $user = User::find($validated['user_id']);
         $activity = Activity::with(['activitable', 'category'])->find($activityId);
+
+        if (! $activity) {
+            throw ValidationException::withMessages([
+                'activity_id' => ['Atividade não encontrada ou desabilitada.'],
+            ]);
+        }
+
+        if ($activity->start_date) {
+            $activityEnd = \Carbon\Carbon::parse($activity->start_date)->addDays((int) ($activity->duration_days ?? 0));
+            if ($activityEnd->lt(now())) {
+                throw ValidationException::withMessages([
+                    'activity_id' => ['Esta atividade já foi encerrada e não aceita novas inscrições.'],
+                ]);
+            }
+        }
 
         if ($user && $activity) {
             if ($user->birthday) {
@@ -276,6 +303,7 @@ class SubscriptionController extends Controller
         }
 
         DB::transaction(function () use ($validated, $subscription) {
+            Activity::where('id', $subscription->activity_id)->lockForUpdate()->first();
             $subscription->loadMissing(['activity', 'campingPreRegistration', 'user']);
 
             $preRegData = [];
@@ -297,7 +325,7 @@ class SubscriptionController extends Controller
                 $campingData = [];
                 if (isset($validated['was_selected'])) {
                     if ($validated['was_selected']) {
-                        $campingData['selection_method_id'] = $validated['selection_method_id'] ?? 1;
+                        $campingData['selection_method_id'] = $validated['selection_method_id'] ?? $this->resolveRaffleSelectionMethodId();
                     } else {
                         $campingData['selection_method_id'] = null;
                     }
@@ -454,7 +482,7 @@ class SubscriptionController extends Controller
         }
 
         $nextSub->campingPreRegistration->update([
-            'selection_method_id' => 1,
+            'selection_method_id' => $this->resolveRaffleSelectionMethodId(),
             'substitute_position' => null,
         ]);
 
@@ -477,10 +505,13 @@ class SubscriptionController extends Controller
         ]);
     }
 
-    private function promoteNextCamperSubstitute(PreRegistration $subscription, ?int $quitterSpouseId): void
+    public function promoteNextCamperSubstitute(PreRegistration $subscription, ?int $quitterSpouseId): void
     {
+        $subscription->loadMissing(['user', 'activity']);
         $user = $subscription->user;
-        $isCouple = $quitterSpouseId !== null || ($user && (int) $user->marital_status_id === 2);
+        $marriedStatusId = $this->resolveMarriedStatusId();
+        $selectionMethodId = $this->resolveRaffleSelectionMethodId();
+        $isCouple = $quitterSpouseId !== null || ($user && (int) $user->marital_status_id === $marriedStatusId);
 
         // Se era inscrição de casal, marca também a inscrição do cônjuge como desistente (se ainda ativa)
         if ($quitterSpouseId) {
@@ -507,9 +538,9 @@ class SubscriptionController extends Controller
         $allSubstitutes = $substitutesQuery->get()
             ->sortBy(fn ($sub) => $sub->campingPreRegistration->substitute_position);
 
-        $nextSub = $allSubstitutes->first(function ($sub) use ($isCouple, $user) {
+        $nextSub = $allSubstitutes->first(function ($sub) use ($isCouple, $user, $marriedStatusId) {
             $subIsCouple = $sub->campingPreRegistration->spouse_id !== null
-                || ($sub->user && (int) $sub->user->marital_status_id === 2);
+                || ($sub->user && (int) $sub->user->marital_status_id === $marriedStatusId);
 
             if ($isCouple) {
                 return $subIsCouple;
@@ -529,7 +560,7 @@ class SubscriptionController extends Controller
         $activityName = $subscription->activity->name ?? 'Acampamento';
 
         $nextSub->campingPreRegistration->update([
-            'selection_method_id' => 1,
+            'selection_method_id' => $selectionMethodId,
             'substitute_position' => null,
         ]);
 
@@ -555,7 +586,7 @@ class SubscriptionController extends Controller
                 && ! $nextSpouseSub->campingPreRegistration->is_quitter
             ) {
                 $nextSpouseSub->campingPreRegistration->update([
-                    'selection_method_id' => 1,
+                    'selection_method_id' => $selectionMethodId,
                     'substitute_position' => null,
                 ]);
 
