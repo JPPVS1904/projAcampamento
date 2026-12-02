@@ -9,14 +9,27 @@ use Illuminate\Http\Resources\Json\JsonResource;
 /** @mixin User */
 class UserResource extends JsonResource
 {
+    private bool $forceFullCpf = false;
+
+    public function withFullCpf(): self
+    {
+        $this->forceFullCpf = true;
+
+        return $this;
+    }
+
     /**
      * @return array<string, mixed>
      */
     public function toArray(Request $request): array
     {
+        $actor = $request->user();
+        $canSeeFullCpf = $this->forceFullCpf
+            || ($actor && ($actor->is_admin || $actor->id === $this->id));
+
         return [
             'id' => $this->id,
-            'cpf' => $this->cpf,
+            'cpf' => $this->when($canSeeFullCpf, $this->cpf),
             'masked_cpf' => $this->masked_cpf,
             'name' => $this->name,
             'birthday' => $this->birthday,

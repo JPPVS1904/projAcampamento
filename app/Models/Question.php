@@ -28,4 +28,9 @@ class Question extends Model
     {
         return $this->hasMany(Option::class);
     }
+
+    public function dependsOnOption()
+    {
+        return $this->belongsTo(Option::class, 'depends_on_option_id');
+    }
 }

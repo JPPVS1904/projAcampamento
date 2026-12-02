@@ -14,9 +14,25 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use Laravel\Sanctum\PersonalAccessToken;
 
 class UserController extends Controller
 {
+    public static function deleteStoredUserPhoto(?string $oldPhoto): void
+    {
+        if (! $oldPhoto || ! str_starts_with($oldPhoto, 'storage/photos/')) {
+            return;
+        }
+
+        $filename = basename($oldPhoto);
+        if ($filename === '' || $filename === '.' || $filename === '..') {
+            return;
+        }
+
+        if ($oldPhoto === 'storage/photos/' . $filename) {
+            Storage::disk('public')->delete('photos/' . $filename);
+        }
+    }
     public function index(Request $request): AnonymousResourceCollection
     {
         $query = User::with(['maritalStatus', 'address']);
@@ -67,9 +83,14 @@ class UserController extends Controller
             }
         }
 
-        // Impede que usuário comum altere CPF diretamente pela rota de perfil
+        // Impede que usuário comum altere CPF, senha, data de nascimento ou sexo pela rota de perfil
         if (! $actor->is_admin) {
-            unset($validated['cpf'], $validated['password']);
+            unset(
+                $validated['cpf'],
+                $validated['password'],
+                $validated['birthday'],
+                $validated['sex'],
+            );
         }
 
         $addressData = $validated['address'] ?? null;
@@ -106,9 +127,7 @@ class UserController extends Controller
         $path = $request->file('photo')->store('photos', 'public');
         $user->update(['photo' => 'storage/' . $path]);
 
-        if ($oldPhoto && str_starts_with($oldPhoto, 'storage/photos/')) {
-            Storage::disk('public')->delete(substr($oldPhoto, strlen('storage/')));
-        }
+        self::deleteStoredUserPhoto($oldPhoto);
 
         return response()->json([
             'message' => 'Foto de perfil atualizada com sucesso.',
@@ -138,13 +157,27 @@ class UserController extends Controller
             'password' => $validated['password'],
         ]);
 
+        $currentToken = $actor->currentAccessToken();
+        if ($currentToken instanceof PersonalAccessToken) {
+            $user->tokens()->where('id', '!=', $currentToken->id)->delete();
+        } else {
+            $user->tokens()->delete();
+        }
+
         return response()->json([
             'message' => 'Senha alterada com sucesso.',
         ]);
     }
 
-    public function destroy(User $user): Response
+    public function destroy(Request $request, User $user): Response
     {
+        if ($request->user()?->id === $user->id) {
+            throw ValidationException::withMessages([
+                'user' => ['Você não pode excluir a sua própria conta de administrador.'],
+            ]);
+        }
+
+        $user->tokens()->delete();
         $user->delete();
 
         return response()->noContent();

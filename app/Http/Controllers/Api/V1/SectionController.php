@@ -4,47 +4,47 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\Section;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 
 class SectionController extends Controller
 {
-    /**
-     * Display a listing of the resource.
-     */
-    public function index()
+    public function index(): JsonResponse
     {
-        //
+        return response()->json([
+            'data' => Section::orderBy('order')->get(),
+        ]);
     }
 
-    /**
-     * Store a newly created resource in storage.
-     */
-    public function store(Request $request)
+    public function store(Request $request): JsonResponse
     {
-        //
+        $validated = $request->validate([
+            'title' => ['required', 'string', 'max:255'],
+            'order' => ['required', 'integer', 'min:0'],
+        ]);
+
+        $section = Section::create($validated);
+
+        return response()->json(['data' => $section], 201);
     }
 
-    /**
-     * Display the specified resource.
-     */
-    public function show(Section $section)
+    public function update(Request $request, Section $section): JsonResponse
     {
-        //
+        $validated = $request->validate([
+            'title' => ['sometimes', 'required', 'string', 'max:255'],
+            'order' => ['sometimes', 'required', 'integer', 'min:0'],
+        ]);
+
+        $section->update($validated);
+
+        return response()->json(['data' => $section->fresh()]);
     }
 
-    /**
-     * Update the specified resource in storage.
-     */
-    public function update(Request $request, Section $section)
+    public function destroy(Section $section): Response
     {
-        //
-    }
+        $section->delete();
 
-    /**
-     * Remove the specified resource from storage.
-     */
-    public function destroy(Section $section)
-    {
-        //
+        return response()->noContent();
     }
 }

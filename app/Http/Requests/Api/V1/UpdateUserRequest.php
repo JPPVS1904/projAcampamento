@@ -15,6 +15,12 @@ class UpdateUserRequest extends FormRequest
 
     protected function prepareForValidation(): void
     {
+        if ($this->has('cpf')) {
+            $this->merge([
+                'cpf' => preg_replace('/\D/', '', (string) $this->input('cpf')),
+            ]);
+        }
+
         if ($this->has('phone')) {
             $this->merge([
                 'phone' => preg_replace('/\D/', '', (string) $this->input('phone')),
@@ -57,9 +63,9 @@ class UpdateUserRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'cpf' => ['sometimes', 'required', 'string', 'max:14', Rule::unique('users', 'cpf')->ignore($this->route('user'))],
+            'cpf' => ['sometimes', 'required', 'string', 'regex:/^\d{11}$/', Rule::unique('users', 'cpf')->ignore($this->route('user'))],
             'name' => ['sometimes', 'required', 'string', 'max:255'],
-            'birthday' => ['sometimes', 'required', 'date'],
+            'birthday' => ['sometimes', 'required', 'date', 'before:today'],
             'sex' => ['sometimes', 'required', Rule::enum(Sex::class)],
             'phone' => ['sometimes', 'required', 'string', 'regex:/^\d{10,11}$/'],
             'email' => ['sometimes', 'required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($this->route('user'))],
@@ -84,6 +90,8 @@ class UpdateUserRequest extends FormRequest
     public function messages(): array
     {
         return [
+            'cpf.regex' => 'O CPF deve conter exatamente 11 dígitos numéricos.',
+            'birthday.before' => 'A data de nascimento deve ser anterior à data atual.',
             'phone.regex' => 'O número de telefone deve conter 10 ou 11 dígitos (com DDD).',
         ];
     }

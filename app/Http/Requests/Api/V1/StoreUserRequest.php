@@ -15,6 +15,12 @@ class StoreUserRequest extends FormRequest
 
     protected function prepareForValidation(): void
     {
+        if ($this->has('cpf')) {
+            $this->merge([
+                'cpf' => preg_replace('/\D/', '', (string) $this->input('cpf')),
+            ]);
+        }
+
         if ($this->has('phone')) {
             $this->merge([
                 'phone' => preg_replace('/\D/', '', (string) $this->input('phone')),
@@ -55,13 +61,12 @@ class StoreUserRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'cpf' => ['required', 'string', 'max:14', 'unique:users,cpf'],
+            'cpf' => ['required', 'string', 'regex:/^\d{11}$/', 'unique:users,cpf'],
             'name' => ['required', 'string', 'max:255'],
-            'birthday' => ['required', 'date'],
+            'birthday' => ['required', 'date', 'before:today'],
             'sex' => ['required', Rule::enum(Sex::class)],
             'phone' => ['required', 'string', 'regex:/^\d{10,11}$/'],
             'email' => ['required', 'email', 'max:255', 'unique:users,email'],
-            'photo' => ['nullable', 'string'],
             'password' => ['required', 'string', 'min:8'],
             'marital_status_id' => ['required', 'integer', 'exists:marital_statuses,id'],
             'address' => ['required', 'array'],
@@ -80,6 +85,8 @@ class StoreUserRequest extends FormRequest
     public function messages(): array
     {
         return [
+            'cpf.regex' => 'O CPF deve conter exatamente 11 dígitos numéricos.',
+            'birthday.before' => 'A data de nascimento deve ser anterior à data atual.',
             'phone.regex' => 'O número de telefone deve conter 10 ou 11 dígitos (com DDD).',
         ];
     }

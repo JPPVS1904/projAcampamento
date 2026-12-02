@@ -1,19 +1,14 @@
 <?php
 
 use App\Http\Controllers\Api\V1\ActivityController;
-use App\Http\Controllers\Api\V1\AddressController;
 use App\Http\Controllers\Api\V1\AnswerController;
 use App\Http\Controllers\Api\V1\AuthController;
-use App\Http\Controllers\Api\V1\CampingController;
 use App\Http\Controllers\Api\V1\CategoryController;
 use App\Http\Controllers\Api\V1\CategoryQuestionController;
 use App\Http\Controllers\Api\V1\CategorySectorController;
 use App\Http\Controllers\Api\V1\CoupleInvitationController;
-use App\Http\Controllers\Api\V1\EventController;
 use App\Http\Controllers\Api\V1\InboxMessageController;
 use App\Http\Controllers\Api\V1\MaritalStatusController;
-use App\Http\Controllers\Api\V1\OptionController;
-use App\Http\Controllers\Api\V1\PreRegistrationController;
 use App\Http\Controllers\Api\V1\ProductController;
 use App\Http\Controllers\Api\V1\QuestionController;
 use App\Http\Controllers\Api\V1\RaffleController;
@@ -60,7 +55,6 @@ Route::prefix('v1')->name('api.v1.')->group(function () {
         Route::get('sections', [SectionController::class, 'index'])->name('sections.index');
         Route::get('questions', [QuestionController::class, 'index'])->name('questions.index');
         Route::get('questions/{question}', [QuestionController::class, 'show'])->name('questions.show');
-        Route::get('options', [OptionController::class, 'index'])->name('options.index');
         Route::get('products', [ProductController::class, 'index'])->name('products.index');
         Route::get('products/{product}', [ProductController::class, 'show'])->name('products.show');
         Route::get('marital-statuses/{marital_status}', [MaritalStatusController::class, 'show'])->name('marital-statuses.show');
@@ -149,15 +143,11 @@ Route::prefix('v1')->name('api.v1.')->group(function () {
             Route::match(['put', 'patch'], 'questions/{question}', [QuestionController::class, 'update'])->name('questions.update');
             Route::delete('questions/{question}', [QuestionController::class, 'destroy'])->name('questions.destroy');
 
-            Route::post('options', [OptionController::class, 'store'])->name('options.store');
-            Route::match(['put', 'patch'], 'options/{option}', [OptionController::class, 'update'])->name('options.update');
-            Route::delete('options/{option}', [OptionController::class, 'destroy'])->name('options.destroy');
-
             Route::post('sections', [SectionController::class, 'store'])->name('sections.store');
             Route::match(['put', 'patch'], 'sections/{section}', [SectionController::class, 'update'])->name('sections.update');
             Route::delete('sections/{section}', [SectionController::class, 'destroy'])->name('sections.destroy');
 
-            // CRUDs legados protegidos apenas para Admin
+            // Catálogos auxiliares protegidos apenas para Admin
             Route::post('marital-statuses', [MaritalStatusController::class, 'store'])->name('marital-statuses.store');
             Route::match(['put', 'patch'], 'marital-statuses/{marital_status}', [MaritalStatusController::class, 'update'])->name('marital-statuses.update');
             Route::delete('marital-statuses/{marital_status}', [MaritalStatusController::class, 'destroy'])->name('marital-statuses.destroy');
@@ -165,13 +155,8 @@ Route::prefix('v1')->name('api.v1.')->group(function () {
             Route::post('selection-methods', [SelectionMethodController::class, 'store'])->name('selection-methods.store');
             Route::match(['put', 'patch'], 'selection-methods/{selection_method}', [SelectionMethodController::class, 'update'])->name('selection-methods.update');
             Route::delete('selection-methods/{selection_method}', [SelectionMethodController::class, 'destroy'])->name('selection-methods.destroy');
-            Route::apiResource('campings', CampingController::class);
-            Route::apiResource('events', EventController::class);
-            Route::apiResource('addresses', AddressController::class);
-            Route::apiResource('pre-registrations', PreRegistrationController::class);
 
             Route::get('answers/{answer}', [AnswerController::class, 'show'])->name('answers.show');
-            Route::match(['put', 'patch'], 'answers/{answer}', [AnswerController::class, 'update'])->name('answers.update');
             Route::delete('answers/{answer}', [AnswerController::class, 'destroy'])->name('answers.destroy');
         });
     });

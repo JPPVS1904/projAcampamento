@@ -9,9 +9,23 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Storage;
 
 class ProductController extends Controller
 {
+    private function deleteStoredProductImage(?string $imageUrlOrPath): void
+    {
+        if (! $imageUrlOrPath) {
+            return;
+        }
+
+        if (preg_match('#(?:^|/)storage/products/([^/?#]+)$#', $imageUrlOrPath, $matches) === 1) {
+            $filename = basename($matches[1]);
+            if ($filename !== '' && $filename !== '.' && $filename !== '..') {
+                Storage::disk('public')->delete('products/' . $filename);
+            }
+        }
+    }
     /**
      * Listagem pública de produtos para a landing page.
      */
@@ -42,7 +56,7 @@ class ProductController extends Controller
         $this->authorizeAdmin($request);
 
         $request->validate([
-            'image' => ['required', 'image', 'max:5120'],
+            'image' => ['required', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
         ]);
 
         $path = $request->file('image')->store('products', 'public');
@@ -97,7 +111,12 @@ class ProductController extends Controller
             'price' => ['sometimes', 'required', 'numeric', 'min:0'],
         ]);
 
+        $oldImage = $product->image;
         $product->update($validated);
+
+        if (array_key_exists('image', $validated) && $oldImage && $oldImage !== ($validated['image'] ?? '')) {
+            $this->deleteStoredProductImage($oldImage);
+        }
 
         return ProductResource::make($product->fresh());
     }

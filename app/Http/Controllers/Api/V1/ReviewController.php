@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Http\Resources\V1\UserResource;
 use App\Models\PreRegistration;
 use App\Services\SubscriptionApprovalService;
 use Illuminate\Http\JsonResponse;
@@ -27,7 +28,8 @@ class ReviewController extends Controller
             ->where('activity_id', $request->activity_id)
             ->where('subscription_type', 'Campista')
             ->whereHas('campingPreRegistration', function ($q) {
-                $q->where('is_quitter', false);
+                $q->where('is_quitter', false)
+                    ->whereNotNull('selection_method_id');
             })
             ->whereHas('answers');
 
@@ -41,16 +43,18 @@ class ReviewController extends Controller
 
         $paginated = $query->paginate(20);
 
-        $paginated->getCollection()->transform(function (PreRegistration $preReg) {
+        $paginated->getCollection()->transform(function (PreRegistration $preReg) use ($request) {
             $isApto = $this->approvalService->isApto($preReg);
 
             if ($preReg->campingPreRegistration && (bool) $preReg->campingPreRegistration->is_approved !== $isApto) {
                 $preReg->campingPreRegistration->update(['is_approved' => $isApto]);
             }
 
-            $preReg->setAttribute('is_apto', $isApto);
+            $data = $preReg->toArray();
+            $data['is_apto'] = $isApto;
+            $data['user'] = $preReg->user ? UserResource::make($preReg->user)->resolve($request) : null;
 
-            return $preReg;
+            return $data;
         });
 
         return response()->json($paginated);

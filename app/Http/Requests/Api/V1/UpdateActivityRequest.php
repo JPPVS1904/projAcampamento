@@ -38,8 +38,8 @@ class UpdateActivityRequest extends FormRequest
             'activitable_data' => ['sometimes', 'required', 'array'],
 
             // ── Camping fields ──
-            'activitable_data.notice' => ['sometimes', 'nullable', 'string', 'max:255'],
-            'activitable_data.term' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'activitable_data.notice' => ['sometimes', 'nullable', 'url:http,https', 'max:255'],
+            'activitable_data.term' => ['sometimes', 'nullable', 'url:http,https', 'max:255'],
             'activitable_data.camper_fee' => ['sometimes', 'numeric', 'min:0'],
             'activitable_data.servant_fee' => ['sometimes', 'numeric', 'min:0'],
             'activitable_data.planned_man_vacancies' => ['sometimes', 'integer', 'min:0'],
@@ -53,18 +53,24 @@ class UpdateActivityRequest extends FormRequest
             'activitable_data.raffle_servant_date' => ['sometimes', 'date'],
             'activitable_data.camper_registration_start_date' => ['sometimes', 'date'],
             'activitable_data.camper_registration_end_date' => ['sometimes', 'date'],
-            'activitable_data.camper_payment_link' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'activitable_data.camper_payment_link' => ['sometimes', 'nullable', 'url:http,https', 'max:255'],
             'activitable_data.camper_payment_date' => ['sometimes', 'nullable', 'date'],
             'activitable_data.servant_registration_start_date' => ['sometimes', 'date'],
             'activitable_data.servant_registration_end_date' => ['sometimes', 'date'],
-            'activitable_data.servant_payment_link' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'activitable_data.servant_payment_link' => ['sometimes', 'nullable', 'url:http,https', 'max:255'],
             'activitable_data.servant_payment_date' => ['sometimes', 'nullable', 'date'],
+
+            // Vagas isoladas por setor para esta atividade
+            'sector_vacancies' => ['sometimes', 'array'],
+            'sector_vacancies.*.sector_id' => ['required_with:sector_vacancies', 'integer', 'exists:sectors,id'],
+            'sector_vacancies.*.base_vacancies' => ['required_with:sector_vacancies', 'integer', 'min:0'],
+            'sector_vacancies.*.raffle_vacancies' => ['nullable', 'integer', 'min:0'],
 
             // ── Event fields ──
             'activitable_data.minimal_age' => ['sometimes', 'integer', 'min:0'],
             'activitable_data.ticket_price' => ['sometimes', 'integer', 'min:0'],
             'activitable_data.sale_start_date' => ['sometimes', 'date'],
-            'activitable_data.payment_link' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'activitable_data.payment_link' => ['sometimes', 'nullable', 'url:http,https', 'max:255'],
         ];
     }
 

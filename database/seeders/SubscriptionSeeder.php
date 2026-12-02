@@ -23,6 +23,8 @@ class SubscriptionSeeder extends Seeder
         $allUsers = User::all();
         $adminUser = User::where('email', 'admin@teste.com')->first();
         $counselorUser = User::where('email', 'conselheiro@teste.com')->first();
+        $juvenilDemoUser = User::where('email', 'juvenil@teste.com')->first();
+        $seniorDemoUser = User::where('email', 'senior@teste.com')->first();
         $casalA1 = User::where('email', 'casais@teste.com')->first();
         $casalA2 = User::where('email', 'conjuge_casais@teste.com')->first();
         $casalB1 = User::where('email', 'ricardo.casal@teste.com')->first();
@@ -47,6 +49,7 @@ class SubscriptionSeeder extends Seeder
             'activitable',
             'category.sectors',
             'category.questions.options',
+            'category.questions.dependsOnOption',
         ])->where('activitable_type', Camping::class)->get();
 
         foreach ($campingActivities as $activity) {
@@ -125,7 +128,118 @@ class SubscriptionSeeder extends Seeder
                 continue;
             }
 
-            // === DEMAIS ACAMPAMENTOS (FUTUROS, EM ANDAMENTO E PASSADOS) ===
+            // === CENÁRIO 2: ACAMPAMENTO FUTURO COM INSCRIÇÕES ABERTAS (SORTEIO AINDA NÃO OCORREU) ===
+            $isPreRaffleOpen = $camping->raffle_camper_date && Carbon::parse($camping->raffle_camper_date)->isFuture();
+            $isCasaisCategory = $activity->category->name === 'Acampamento Casais';
+
+            if ($isPreRaffleOpen) {
+                if ($isCasaisCategory) {
+                    $marriedMen = $eligibleCampers->where('sex', 'M')->where('marital_status_id', 2)->values();
+                    $marriedWomen = $eligibleCampers->where('sex', 'F')->where('marital_status_id', 2)->values();
+                    $pairCount = min(2, $marriedMen->count(), $marriedWomen->count());
+                    for ($pIdx = 0; $pIdx < $pairCount; $pIdx++) {
+                        $husband = $marriedMen[$pIdx];
+                        $wife = $marriedWomen[$pIdx];
+                        $usedUserIds[] = $husband->id;
+                        $usedUserIds[] = $wife->id;
+                        $isPaid = $pIdx === 0;
+
+                        $this->createCampingSub(
+                            user: $husband,
+                            activity: $activity,
+                            type: 'Campista',
+                            isFeePaid: $isPaid,
+                            selectionMethodId: null,
+                            substitutePosition: null,
+                            isQuitter: false,
+                            isApproved: false,
+                            hasTakenNewPhoto: false,
+                            sector1Id: null,
+                            sector2Id: null,
+                            spouseId: $wife->id,
+                            questions: collect(),
+                        );
+
+                        $this->createCampingSub(
+                            user: $wife,
+                            activity: $activity,
+                            type: 'Campista',
+                            isFeePaid: $isPaid,
+                            selectionMethodId: null,
+                            substitutePosition: null,
+                            isQuitter: false,
+                            isApproved: false,
+                            hasTakenNewPhoto: false,
+                            sector1Id: null,
+                            sector2Id: null,
+                            spouseId: $husband->id,
+                            questions: collect(),
+                        );
+                    }
+                } else {
+                    foreach ($eligibleCampers->where('marital_status_id', '!=', 2)->take(3)->values() as $cIdx => $camper) {
+                        $usedUserIds[] = $camper->id;
+                        $this->createCampingSub(
+                            user: $camper,
+                            activity: $activity,
+                            type: 'Campista',
+                            isFeePaid: $cIdx < 2,
+                            selectionMethodId: null,
+                            substitutePosition: null,
+                            isQuitter: false,
+                            isApproved: false,
+                            hasTakenNewPhoto: false,
+                            sector1Id: null,
+                            sector2Id: null,
+                            spouseId: null,
+                            questions: collect(),
+                        );
+                    }
+                }
+
+                // 2 Servos pré-inscritos aguardando sorteio + 1 Coordenador indicado manualmente (Indicação = 2)
+                $openServants = $eligibleServants->reject(fn ($u) => in_array($u->id, $usedUserIds, true))->take(3)->values();
+                foreach ($openServants as $sIdx => $servant) {
+                    if ($categorySectors->count() < 2) {
+                        continue;
+                    }
+                    $usedUserIds[] = $servant->id;
+                    $s1 = $categorySectors[$sIdx % $categorySectors->count()];
+                    $s2 = $categorySectors[($sIdx + 1) % $categorySectors->count()];
+                    $isAppointedCoordinator = $sIdx === 0;
+
+                    $this->createCampingSub(
+                        user: $servant,
+                        activity: $activity,
+                        type: 'Servo',
+                        isFeePaid: true,
+                        selectionMethodId: $isAppointedCoordinator ? 2 : null,
+                        substitutePosition: null,
+                        isQuitter: false,
+                        isApproved: false,
+                        hasTakenNewPhoto: false,
+                        sector1Id: $s1->id,
+                        sector2Id: $s2->id,
+                        spouseId: null,
+                        questions: collect(),
+                    );
+
+                    if ($isAppointedCoordinator) {
+                        DB::table('categories_sectors_users')->insert([
+                            'user_id' => $servant->id,
+                            'categories_sectors_id' => $s1->pivot->id,
+                            'activity_id' => $activity->id,
+                            'is_coordinator' => true,
+                            'created_at' => now(),
+                            'updated_at' => now(),
+                        ]);
+                    }
+                }
+
+                continue;
+            }
+
+            // === CENÁRIO 3: ACAMPAMENTOS PÓS-SORTEIO (EM CONFIRMAÇÃO, EM ANDAMENTO E PASSADOS) ===
             $pickCamper = function () use ($eligibleCampers, &$usedUserIds): ?User {
                 foreach ($eligibleCampers as $u) {
                     if (!in_array($u->id, $usedUserIds, true)) {
@@ -146,117 +260,158 @@ class SubscriptionSeeder extends Seeder
                 return null;
             };
 
-            // 1. Campista sorteado, pago, aprovado e questionário respondido (confirmado)
-            if ($u1 = $pickCamper()) {
-                $this->createCampingSub(
-                    user: $u1,
-                    activity: $activity,
-                    type: 'Campista',
-                    isFeePaid: true,
-                    selectionMethodId: 1,
-                    substitutePosition: null,
-                    isQuitter: false,
-                    isApproved: true,
-                    hasTakenNewPhoto: true,
-                    sector1Id: null,
-                    sector2Id: null,
-                    spouseId: null,
-                    questions: $categoryQuestions,
-                );
-            }
+            if ($isCasaisCategory) {
+                $marriedMen = $eligibleCampers->where('sex', 'M')->where('marital_status_id', 2)->values();
+                $marriedWomen = $eligibleCampers->where('sex', 'F')->where('marital_status_id', 2)->values();
+                if ($marriedMen->isNotEmpty() && $marriedWomen->isNotEmpty()) {
+                    $h = $marriedMen[0];
+                    $w = $marriedWomen[0];
+                    $usedUserIds[] = $h->id;
+                    $usedUserIds[] = $w->id;
+                    $this->createCampingSub(
+                        user: $h,
+                        activity: $activity,
+                        type: 'Campista',
+                        isFeePaid: true,
+                        selectionMethodId: 1,
+                        substitutePosition: null,
+                        isQuitter: false,
+                        isApproved: true,
+                        hasTakenNewPhoto: true,
+                        sector1Id: null,
+                        sector2Id: null,
+                        spouseId: $w->id,
+                        questions: $categoryQuestions,
+                    );
+                    $this->createCampingSub(
+                        user: $w,
+                        activity: $activity,
+                        type: 'Campista',
+                        isFeePaid: true,
+                        selectionMethodId: 1,
+                        substitutePosition: null,
+                        isQuitter: false,
+                        isApproved: true,
+                        hasTakenNewPhoto: true,
+                        sector1Id: null,
+                        sector2Id: null,
+                        spouseId: $h->id,
+                        questions: $categoryQuestions,
+                    );
+                }
+            } else {
+                // 1. Campista sorteado, pago, aprovado e questionário respondido (confirmado)
+                if ($u1 = $pickCamper()) {
+                    $this->createCampingSub(
+                        user: $u1,
+                        activity: $activity,
+                        type: 'Campista',
+                        isFeePaid: true,
+                        selectionMethodId: 1,
+                        substitutePosition: null,
+                        isQuitter: false,
+                        isApproved: true,
+                        hasTakenNewPhoto: true,
+                        sector1Id: null,
+                        sector2Id: null,
+                        spouseId: null,
+                        questions: $categoryQuestions,
+                    );
+                }
 
-            // 2. Campista sorteado, pago, AGUARDANDO APROVAÇÃO do conselheiro (aparece em ReviewPanel!)
-            if ($u2 = $pickCamper()) {
-                $this->createCampingSub(
-                    user: $u2,
-                    activity: $activity,
-                    type: 'Campista',
-                    isFeePaid: true,
-                    selectionMethodId: 1,
-                    substitutePosition: null,
-                    isQuitter: false,
-                    isApproved: false,
-                    hasTakenNewPhoto: true,
-                    sector1Id: null,
-                    sector2Id: null,
-                    spouseId: null,
-                    questions: $categoryQuestions,
-                );
-            }
+                // 2. Campista sorteado, pago, AGUARDANDO APROVAÇÃO do conselheiro (aparece em ReviewPanel!)
+                if ($u2 = $pickCamper()) {
+                    $this->createCampingSub(
+                        user: $u2,
+                        activity: $activity,
+                        type: 'Campista',
+                        isFeePaid: true,
+                        selectionMethodId: 1,
+                        substitutePosition: null,
+                        isQuitter: false,
+                        isApproved: false,
+                        hasTakenNewPhoto: true,
+                        sector1Id: null,
+                        sector2Id: null,
+                        spouseId: null,
+                        questions: $categoryQuestions,
+                    );
+                }
 
-            // 3. Campista sorteado, pagamento pendente + notificação na caixa de entrada
-            if ($u3 = $pickCamper()) {
-                $subPendingPay = $this->createCampingSub(
-                    user: $u3,
-                    activity: $activity,
-                    type: 'Campista',
-                    isFeePaid: false,
-                    selectionMethodId: 1,
-                    substitutePosition: null,
-                    isQuitter: false,
-                    isApproved: false,
-                    hasTakenNewPhoto: false,
-                    sector1Id: null,
-                    sector2Id: null,
-                    spouseId: null,
-                    questions: collect(),
-                );
+                // 3. Campista sorteado, pagamento pendente + notificação na caixa de entrada
+                if ($u3 = $pickCamper()) {
+                    $subPendingPay = $this->createCampingSub(
+                        user: $u3,
+                        activity: $activity,
+                        type: 'Campista',
+                        isFeePaid: false,
+                        selectionMethodId: 1,
+                        substitutePosition: null,
+                        isQuitter: false,
+                        isApproved: false,
+                        hasTakenNewPhoto: false,
+                        sector1Id: null,
+                        sector2Id: null,
+                        spouseId: null,
+                        questions: collect(),
+                    );
 
-                InboxMessage::create([
-                    'user_id' => $u3->id,
-                    'title' => 'Você foi sorteado!',
-                    'content' => "Parabéns! Você foi sorteado(a) como Campista para {$activity->name}. Realize o pagamento para confirmar sua vaga.",
-                    'is_read' => false,
-                    'action_type' => 'pay_subscription',
-                    'action_id' => $subPendingPay->id,
-                ]);
-            }
-
-            // 4. Campista com formulário devolvido para correção
-            if ($u4 = $pickCamper()) {
-                $subReturned = $this->createCampingSub(
-                    user: $u4,
-                    activity: $activity,
-                    type: 'Campista',
-                    isFeePaid: true,
-                    selectionMethodId: 1,
-                    substitutePosition: null,
-                    isQuitter: false,
-                    isApproved: false,
-                    hasTakenNewPhoto: true,
-                    sector1Id: null,
-                    sector2Id: null,
-                    spouseId: null,
-                    questions: $categoryQuestions,
-                );
-
-                $firstQuestionId = $categoryQuestions->first()?->id;
-                if ($firstQuestionId) {
-                    $subReturned->update([
-                        'is_form_returned' => true,
-                        'return_instructions' => 'Por favor, detalhe melhor sua resposta sobre expectativas.',
-                        'returned_fields' => [$firstQuestionId],
+                    InboxMessage::create([
+                        'user_id' => $u3->id,
+                        'title' => 'Você foi sorteado!',
+                        'content' => "Parabéns! Você foi sorteado(a) como Campista para {$activity->name}. Realize o pagamento para confirmar sua vaga.",
+                        'is_read' => false,
+                        'action_type' => 'pay_subscription',
+                        'action_id' => $subPendingPay->id,
                     ]);
                 }
-            }
 
-            // 5. Campista suplente (não sorteado ainda, posição 1)
-            if ($u5 = $pickCamper()) {
-                $this->createCampingSub(
-                    user: $u5,
-                    activity: $activity,
-                    type: 'Campista',
-                    isFeePaid: false,
-                    selectionMethodId: null,
-                    substitutePosition: 1,
-                    isQuitter: false,
-                    isApproved: false,
-                    hasTakenNewPhoto: false,
-                    sector1Id: null,
-                    sector2Id: null,
-                    spouseId: null,
-                    questions: collect(),
-                );
+                // 4. Campista com formulário devolvido para correção
+                if ($u4 = $pickCamper()) {
+                    $subReturned = $this->createCampingSub(
+                        user: $u4,
+                        activity: $activity,
+                        type: 'Campista',
+                        isFeePaid: true,
+                        selectionMethodId: 1,
+                        substitutePosition: null,
+                        isQuitter: false,
+                        isApproved: false,
+                        hasTakenNewPhoto: true,
+                        sector1Id: null,
+                        sector2Id: null,
+                        spouseId: null,
+                        questions: $categoryQuestions,
+                    );
+
+                    $firstQuestionId = $categoryQuestions->first()?->id;
+                    if ($firstQuestionId) {
+                        $subReturned->update([
+                            'is_form_returned' => true,
+                            'return_instructions' => 'Por favor, detalhe melhor sua resposta sobre expectativas.',
+                            'returned_fields' => [$firstQuestionId],
+                        ]);
+                    }
+                }
+
+                // 5. Campista suplente (não sorteado ainda, posição 1)
+                if ($u5 = $pickCamper()) {
+                    $this->createCampingSub(
+                        user: $u5,
+                        activity: $activity,
+                        type: 'Campista',
+                        isFeePaid: false,
+                        selectionMethodId: null,
+                        substitutePosition: 1,
+                        isQuitter: false,
+                        isApproved: false,
+                        hasTakenNewPhoto: false,
+                        sector1Id: null,
+                        sector2Id: null,
+                        spouseId: null,
+                        questions: collect(),
+                    );
+                }
             }
 
             // 6. Dois Servos selecionados (gravados em categories_sectors_users; 1 coordenador)
@@ -323,28 +478,21 @@ class SubscriptionSeeder extends Seeder
             }
         }
 
-        // === INSCRIÇÕES E CONVITES DE CASAIS (M + F casados) ===
-        $futureCasaisActivity = $campingActivities->first(
-            fn ($a) => $a->category?->name === 'Acampamento Casais' && Carbon::parse($a->start_date)->isFuture()
+        // === PROGRESSÃO PASTORAL DAS CONTAS DEMO (HABILITA INSCRIÇÃO COMO SERVO EM DEMO AO VIVO) ===
+        $pastFacActivity = $campingActivities->first(
+            fn ($a) => $a->category?->name === 'FAC' && str_contains($a->name, 'Realizado')
         );
-        $futureSeniorActivity = $campingActivities->first(
-            fn ($a) => $a->category?->name === 'Acampamento Sênior' && Carbon::parse($a->start_date)->isFuture()
+        $pastJuvenilActivity = $campingActivities->first(
+            fn ($a) => $a->category?->name === 'Acampamento Juvenil' && str_contains($a->name, 'Realizado')
+        );
+        $pastSeniorActivity = $campingActivities->first(
+            fn ($a) => $a->category?->name === 'Acampamento Sênior' && str_contains($a->name, 'Realizado')
         );
 
-        // Casal A (Carlos + Juliana): Convite ACEITO + inscrições vinculadas com spouse_id mútuo
-        if ($futureCasaisActivity && $casalA1 && $casalA2) {
-            CoupleInvitation::create([
-                'inviter_id' => $casalA1->id,
-                'invitee_id' => $casalA2->id,
-                'activity_id' => $futureCasaisActivity->id,
-                'status' => 'accepted',
-            ]);
-
-            $casaisQuestions = $futureCasaisActivity->category->questions;
-
-            $subCasal1 = $this->createCampingSub(
-                user: $casalA1,
-                activity: $futureCasaisActivity,
+        if ($pastFacActivity && $juvenilDemoUser) {
+            $this->createCampingSub(
+                user: $juvenilDemoUser,
+                activity: $pastFacActivity,
                 type: 'Campista',
                 isFeePaid: true,
                 selectionMethodId: 1,
@@ -354,33 +502,118 @@ class SubscriptionSeeder extends Seeder
                 hasTakenNewPhoto: true,
                 sector1Id: null,
                 sector2Id: null,
+                spouseId: null,
+                questions: $pastFacActivity->category->questions,
+            );
+        }
+
+        if ($pastJuvenilActivity && $seniorDemoUser) {
+            $this->createCampingSub(
+                user: $seniorDemoUser,
+                activity: $pastJuvenilActivity,
+                type: 'Campista',
+                isFeePaid: true,
+                selectionMethodId: 1,
+                substitutePosition: null,
+                isQuitter: false,
+                isApproved: true,
+                hasTakenNewPhoto: true,
+                sector1Id: null,
+                sector2Id: null,
+                spouseId: null,
+                questions: $pastJuvenilActivity->category->questions,
+            );
+        }
+
+        foreach (array_filter([$adminUser, $counselorUser]) as $staffDemo) {
+            if ($pastSeniorActivity) {
+                $this->createCampingSub(
+                    user: $staffDemo,
+                    activity: $pastSeniorActivity,
+                    type: 'Campista',
+                    isFeePaid: true,
+                    selectionMethodId: 1,
+                    substitutePosition: null,
+                    isQuitter: false,
+                    isApproved: true,
+                    hasTakenNewPhoto: true,
+                    sector1Id: null,
+                    sector2Id: null,
+                    spouseId: null,
+                    questions: $pastSeniorActivity->category->questions,
+                );
+            }
+        }
+
+        // === INSCRIÇÕES E CONVITES DE CASAIS (M + F casados) ===
+        $futureCasaisActivity = $campingActivities->first(
+            fn ($a) => $a->category?->name === 'Acampamento Casais'
+                && $a->activitable?->raffle_camper_date
+                && Carbon::parse($a->activitable->raffle_camper_date)->isFuture()
+        );
+        $futureSeniorActivity = $campingActivities->first(
+            fn ($a) => $a->category?->name === 'Acampamento Sênior'
+                && $a->activitable?->raffle_camper_date
+                && Carbon::parse($a->activitable->raffle_camper_date)->isFuture()
+        );
+
+        // Casal A (Carlos + Juliana): Convite ACEITO + pré-inscrições vinculadas com spouse_id mútuo (aguardando sorteio)
+        if ($futureCasaisActivity && $casalA1 && $casalA2) {
+            CoupleInvitation::create([
+                'inviter_id' => $casalA1->id,
+                'invitee_id' => $casalA2->id,
+                'activity_id' => $futureCasaisActivity->id,
+                'status' => 'accepted',
+            ]);
+
+            $subCasal1 = $this->createCampingSub(
+                user: $casalA1,
+                activity: $futureCasaisActivity,
+                type: 'Campista',
+                isFeePaid: true,
+                selectionMethodId: null,
+                substitutePosition: null,
+                isQuitter: false,
+                isApproved: false,
+                hasTakenNewPhoto: false,
+                sector1Id: null,
+                sector2Id: null,
                 spouseId: $casalA2->id,
-                questions: $casaisQuestions,
+                questions: collect(),
             );
 
-            $this->createCampingSub(
+            $subCasal2 = $this->createCampingSub(
                 user: $casalA2,
                 activity: $futureCasaisActivity,
                 type: 'Campista',
                 isFeePaid: false, // Pendente para testar pagamento no perfil da cônjuge
-                selectionMethodId: 1,
+                selectionMethodId: null,
                 substitutePosition: null,
                 isQuitter: false,
                 isApproved: false,
-                hasTakenNewPhoto: true,
+                hasTakenNewPhoto: false,
                 sector1Id: null,
                 sector2Id: null,
                 spouseId: $casalA1->id,
-                questions: $casaisQuestions,
+                questions: collect(),
             );
 
             InboxMessage::create([
                 'user_id' => $casalA1->id,
                 'title' => 'Convite Aceito!',
-                'content' => "Juliana Casais aceitou o convite para {$futureCasaisActivity->name}. Sua inscrição foi confirmada!",
+                'content' => "Juliana Casais aceitou o convite para {$futureCasaisActivity->name}. Sua pré-inscrição em casal está confirmada!",
+                'is_read' => true,
+                'action_type' => null,
+                'action_id' => $subCasal1->id,
+            ]);
+
+            InboxMessage::create([
+                'user_id' => $casalA2->id,
+                'title' => 'Pagamento Pendente da Pré-Inscrição',
+                'content' => "Realize o pagamento da sua inscrição em casal para {$futureCasaisActivity->name}.",
                 'is_read' => false,
                 'action_type' => 'pay_subscription',
-                'action_id' => $subCasal1->id,
+                'action_id' => $subCasal2->id,
             ]);
         }
 
@@ -531,8 +764,22 @@ class SubscriptionSeeder extends Seeder
         ]);
 
         if ($questions && $questions->count() > 0) {
-            foreach ($questions as $question) {
+            $orderedQuestions = $questions->sortBy('order')->values();
+            $answersByQuestionId = [];
+
+            foreach ($orderedQuestions as $question) {
+                $dependsOpt = $question->dependsOnOption;
+                if ($dependsOpt) {
+                    $parentAnswer = $answersByQuestionId[$dependsOpt->question_id] ?? '';
+                    $selectedValues = array_map('trim', explode(',', (string) $parentAnswer));
+                    if (!in_array(trim((string) $dependsOpt->text), $selectedValues, true)) {
+                        continue;
+                    }
+                }
+
                 $answerText = $this->generateRealisticAnswer($question);
+                $answersByQuestionId[$question->id] = $answerText;
+
                 Answer::create([
                     'answer' => $answerText,
                     'pre_registration_id' => $preReg->id,
@@ -567,7 +814,7 @@ class SubscriptionSeeder extends Seeder
         }
 
         if (str_contains(mb_strtolower($question->text), 'restrição')) {
-            return 'Nenhuma restrição grave informada.';
+            return 'Intolerância à lactose e uso diário de antialérgico.';
         }
 
         return 'Viver um momento de encontro com Deus, fortalecer a fé e fazer novas amizades na comunidade.';

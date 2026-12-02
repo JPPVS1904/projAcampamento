@@ -2,6 +2,8 @@
 
 namespace Database\Seeders;
 
+use App\Models\Activity;
+use App\Models\Camping;
 use App\Models\Category;
 use App\Models\Sector;
 use Illuminate\Database\Seeder;
@@ -39,6 +41,22 @@ class SectorSeeder extends Seeder
                     'raffle_vacancies' => $entry['raffle'],
                 ]);
             }
+        }
+
+        // Inicializa também as vagas isoladas por atividade (activity_sectors) nos acampamentos já criados
+        $campingActivities = Activity::withTrashed()
+            ->where('activitable_type', Camping::class)
+            ->get();
+
+        foreach ($campingActivities as $activity) {
+            $syncMap = [];
+            foreach ($createdSectors as $entry) {
+                $syncMap[$entry['model']->id] = [
+                    'base_vacancies' => $entry['base'],
+                    'raffle_vacancies' => $entry['raffle'],
+                ];
+            }
+            $activity->sectors()->sync($syncMap);
         }
     }
 }

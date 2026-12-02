@@ -64,11 +64,12 @@ class ActivityController extends Controller
                         Camping::class => fn ($q) => $q->withTrashed(),
                         Event::class => fn ($q) => $q->withTrashed(),
                     ]),
-                    'category',
+                    'category.sectors',
+                    'sectors',
                 ])
                 ->withCount('preRegistrations');
         } else {
-            $query = Activity::with(['activitable', 'category'])->withCount('preRegistrations');
+            $query = Activity::with(['activitable', 'category.sectors', 'sectors'])->withCount('preRegistrations');
 
             if ($request->boolean('available')) {
                 if (DB::getDriverName() === 'sqlite') {
@@ -135,7 +136,11 @@ class ActivityController extends Controller
                 'activitable_id' => $activitable->id,
             ]);
 
-            return ActivityResource::make($activity->load(['activitable', 'category']));
+            if ($activitableType === Camping::class) {
+                $this->syncActivitySectors($activity, $validated['sector_vacancies'] ?? null, true);
+            }
+
+            return ActivityResource::make($activity->load(['activitable', 'category.sectors', 'sectors']));
         });
     }
 
@@ -144,7 +149,7 @@ class ActivityController extends Controller
      */
     public function show(Activity $activity): ActivityResource
     {
-        return ActivityResource::make($activity->load(['activitable', 'category']));
+        return ActivityResource::make($activity->load(['activitable', 'category.sectors', 'sectors']));
     }
 
     /**
@@ -185,7 +190,7 @@ class ActivityController extends Controller
                 $activity->activitable->update($activitableData);
             }
 
-            $activityData = collect($validated)->except(['activitable_data'])->toArray();
+            $activityData = collect($validated)->except(['activitable_data', 'sector_vacancies'])->toArray();
 
             // Auto-derive year from start_date if start_date is being updated
             if (isset($activityData['start_date'])) {
@@ -196,7 +201,11 @@ class ActivityController extends Controller
                 $activity->update($activityData);
             }
 
-            return ActivityResource::make($activity->load(['activitable', 'category']));
+            if ($activity->activitable_type === Camping::class && array_key_exists('sector_vacancies', $validated)) {
+                $this->syncActivitySectors($activity, $validated['sector_vacancies'], false);
+            }
+
+            return ActivityResource::make($activity->load(['activitable', 'category.sectors', 'sectors']));
         });
     }
 
@@ -234,7 +243,62 @@ class ActivityController extends Controller
             }
         });
 
-        return ActivityResource::make($activity->fresh()->load(['activitable', 'category']));
+        return ActivityResource::make($activity->fresh()->load(['activitable', 'category.sectors', 'sectors']));
+    }
+
+    /**
+     * Sincroniza as vagas de setores isoladas por atividade (sem alterar outros acampamentos da categoria).
+     *
+     * @param  array<int, array<string, mixed>>|null  $sectorVacancies
+     */
+    private function syncActivitySectors(Activity $activity, ?array $sectorVacancies, bool $seedFromCategoryIfNull): void
+    {
+        if (is_array($sectorVacancies)) {
+            $syncData = [];
+            $categorySectors = $activity->category_id
+                ? Category::with('sectors')->find($activity->category_id)?->sectors->keyBy('id')
+                : null;
+
+            foreach ($sectorVacancies as $item) {
+                $sectorId = (int) $item['sector_id'];
+                $base = (int) ($item['base_vacancies'] ?? 0);
+
+                if (array_key_exists('raffle_vacancies', $item) && $item['raffle_vacancies'] !== null) {
+                    $raffle = (int) $item['raffle_vacancies'];
+                } else {
+                    $catSector = $categorySectors?->get($sectorId);
+                    $catBase = $catSector ? (int) $catSector->pivot->base_vacancies : null;
+                    $catRaffle = $catSector ? (int) $catSector->pivot->raffle_vacancies : null;
+                    // Se manteve o base padrão da categoria, preserva o raffle_vacancies padrão; caso contrário acompanha o novo valor
+                    $raffle = ($catBase !== null && $base === $catBase && $catRaffle !== null)
+                        ? $catRaffle
+                        : $base;
+                }
+
+                $syncData[$sectorId] = [
+                    'base_vacancies' => $base,
+                    'raffle_vacancies' => $raffle,
+                ];
+            }
+
+            $activity->sectors()->sync($syncData);
+
+            return;
+        }
+
+        if ($seedFromCategoryIfNull && $activity->category_id) {
+            $category = Category::with('sectors')->find($activity->category_id);
+            if ($category && $category->sectors->isNotEmpty()) {
+                $syncData = [];
+                foreach ($category->sectors as $sector) {
+                    $syncData[$sector->id] = [
+                        'base_vacancies' => (int) $sector->pivot->base_vacancies,
+                        'raffle_vacancies' => (int) $sector->pivot->raffle_vacancies,
+                    ];
+                }
+                $activity->sectors()->sync($syncData);
+            }
+        }
     }
 
     /**

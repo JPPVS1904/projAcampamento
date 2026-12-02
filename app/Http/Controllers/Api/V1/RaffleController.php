@@ -20,7 +20,20 @@ class RaffleController extends Controller
 
     private function resolveRaffleSelectionMethodId(): int
     {
-        return (int) (SelectionMethod::where('method', 'like', '%Sorteio%')->value('id') ?? 1);
+        return (int) (SelectionMethod::where('method', 'like', '%Sorteio%')->orderBy('id')->value('id') ?? 1);
+    }
+
+    public static function hasRaffleOccurred(int $activityId, string $subscriptionType, ?int $raffleMethodId = null): bool
+    {
+        $methodId = $raffleMethodId ?? (int) (SelectionMethod::where('method', 'like', '%Sorteio%')->orderBy('id')->value('id') ?? 1);
+
+        return PreRegistration::where('activity_id', $activityId)
+            ->where('subscription_type', $subscriptionType)
+            ->whereHas('campingPreRegistration', function ($q) use ($methodId) {
+                $q->where('selection_method_id', $methodId)
+                    ->orWhereNotNull('substitute_position');
+            })
+            ->exists();
     }
 
     /**
@@ -29,7 +42,9 @@ class RaffleController extends Controller
     public function index(Request $request): JsonResponse
     {
         $this->coupleCancellationService->resolveExpiredConfirmations();
-        $query = Activity::with(['activitable', 'category.sectors'])
+        $raffleMethodId = $this->resolveRaffleSelectionMethodId();
+
+        $query = Activity::with(['activitable', 'category.sectors', 'sectors'])
             ->where('activitable_type', Camping::class);
 
         if (!$request->boolean('include_past')) {
@@ -42,7 +57,7 @@ class RaffleController extends Controller
 
         $activities = $query->orderBy('start_date', 'desc')->get();
 
-        $result = $activities->map(function ($activity) {
+        $result = $activities->map(function ($activity) use ($raffleMethodId) {
             $camping = $activity->activitable;
 
             // Count how many campers have already been selected (selection_method_id is not null)
@@ -71,16 +86,21 @@ class RaffleController extends Controller
                 })
                 ->count();
 
-            // Build sector vacancies from category
+            $camperRaffleDone = self::hasRaffleOccurred($activity->id, 'Campista', $raffleMethodId);
+            $servantRaffleDone = self::hasRaffleOccurred($activity->id, 'Servo', $raffleMethodId);
+
+            // Build sector vacancies (prioritizing isolated activity overrides over category defaults)
             $sectorVacancies = [];
+            $activitySectorMap = $activity->sectors->keyBy('id');
             if ($activity->category) {
                 foreach ($activity->category->sectors as $sector) {
+                    $override = $activitySectorMap->get($sector->id);
                     $sectorVacancies[] = [
                         'sector_id' => $sector->id,
                         'sector_name' => $sector->name,
                         'place' => $sector->place,
-                        'raffle_vacancies' => $sector->pivot->raffle_vacancies,
-                        'base_vacancies' => $sector->pivot->base_vacancies,
+                        'raffle_vacancies' => $override ? (int) $override->pivot->raffle_vacancies : (int) $sector->pivot->raffle_vacancies,
+                        'base_vacancies' => $override ? (int) $override->pivot->base_vacancies : (int) $sector->pivot->base_vacancies,
                     ];
                 }
             }
@@ -102,8 +122,8 @@ class RaffleController extends Controller
                 'total_servant_subscribers' => $totalServantSubscribers,
                 'selected_campers' => $selectedCampers,
                 'selected_servants' => $selectedServants,
-                'camper_raffle_done' => $selectedCampers > 0,
-                'servant_raffle_done' => $selectedServants > 0,
+                'camper_raffle_done' => $camperRaffleDone,
+                'servant_raffle_done' => $servantRaffleDone,
                 'sector_vacancies' => $sectorVacancies,
             ];
         });
@@ -138,28 +158,25 @@ class RaffleController extends Controller
                 return response()->json(['message' => 'A data do sorteio de campistas ainda não chegou.'], 422);
             }
 
-            // Check if raffle was already done (inside transaction lock)
-            $alreadySelected = PreRegistration::where('activity_id', $activityId)
-                ->where('subscription_type', 'Campista')
-                ->whereHas('campingPreRegistration', function ($q) {
-                    $q->whereNotNull('selection_method_id');
-                })
-                ->count();
+            $selectionMethodId = $this->resolveRaffleSelectionMethodId();
 
-            if ($alreadySelected > 0) {
+            // Check if raffle was already done (inside transaction lock)
+            if (self::hasRaffleOccurred($activityId, 'Campista', $selectionMethodId)) {
                 return response()->json(['message' => 'O sorteio de campistas já foi realizado para este acampamento.'], 422);
             }
 
             // Antes do sorteio, resolve automaticamente quaisquer notificações pendentes de cancelamento de cônjuge
             $this->coupleCancellationService->resolveExpiredConfirmations($activityId, null, true);
 
-            // Get all camper pre-registrations with user data
+            // Get eligible camper pre-registrations not yet selected manually and not quitters
             $allCamperSubs = PreRegistration::with(['user', 'campingPreRegistration'])
                 ->where('activity_id', $activityId)
                 ->where('subscription_type', 'Campista')
+                ->whereHas('campingPreRegistration', function ($q) {
+                    $q->whereNull('selection_method_id')
+                        ->where('is_quitter', false);
+                })
                 ->get();
-
-            $selectionMethodId = $this->resolveRaffleSelectionMethodId();
 
             // Separate subscribers by vacancy category: explicit spouse_id => couple; otherwise individual gender
             $couples = $allCamperSubs->filter(function ($sub) {
@@ -210,7 +227,7 @@ class RaffleController extends Controller
         return DB::transaction(function () use ($activityId) {
             $activity = Activity::where('id', $activityId)
                 ->lockForUpdate()
-                ->with(['activitable', 'category.sectors'])
+                ->with(['activitable', 'category.sectors', 'sectors'])
                 ->firstOrFail();
 
             if ($activity->activitable_type !== Camping::class) {
@@ -224,15 +241,10 @@ class RaffleController extends Controller
                 return response()->json(['message' => 'A data do sorteio de servos ainda não chegou.'], 422);
             }
 
-            // Check if raffle was already done (inside transaction lock)
-            $alreadySelected = PreRegistration::where('activity_id', $activityId)
-                ->where('subscription_type', 'Servo')
-                ->whereHas('campingPreRegistration', function ($q) {
-                    $q->whereNotNull('selection_method_id');
-                })
-                ->count();
+            $selectionMethodId = $this->resolveRaffleSelectionMethodId();
 
-            if ($alreadySelected > 0) {
+            // Check if raffle was already done (inside transaction lock)
+            if (self::hasRaffleOccurred($activityId, 'Servo', $selectionMethodId)) {
                 return response()->json(['message' => 'O sorteio de servos já foi realizado para este acampamento.'], 422);
             }
 
@@ -240,26 +252,34 @@ class RaffleController extends Controller
                 return response()->json(['message' => 'A atividade não possui categoria definida.'], 422);
             }
 
-            $selectionMethodId = $this->resolveRaffleSelectionMethodId();
-
-            // Get all servant pre-registrations
+            // Get eligible servant pre-registrations not yet selected manually and not quitters
             $allServantSubs = PreRegistration::with(['user', 'campingPreRegistration'])
                 ->where('activity_id', $activityId)
                 ->where('subscription_type', 'Servo')
+                ->whereHas('campingPreRegistration', function ($q) {
+                    $q->whereNull('selection_method_id')
+                        ->where('is_quitter', false);
+                })
                 ->get();
 
             if ($allServantSubs->isEmpty()) {
                 return response()->json(['message' => 'Nenhum servo inscrito para este acampamento.'], 422);
             }
 
-            // Build sector vacancy map from category
+            // Build sector vacancy map (using per-activity overrides when available)
             $sectorVacancies = [];
+            $activitySectorMap = $activity->sectors->keyBy('id');
             foreach ($activity->category->sectors as $sector) {
+                $override = $activitySectorMap->get($sector->id);
+                $raffleVacancies = $override
+                    ? (int) $override->pivot->raffle_vacancies
+                    : (int) $sector->pivot->raffle_vacancies;
+
                 $sectorVacancies[$sector->id] = [
                     'sector_id' => $sector->id,
                     'sector_name' => $sector->name,
-                    'raffle_vacancies' => $sector->pivot->raffle_vacancies,
-                    'remaining' => $sector->pivot->raffle_vacancies,
+                    'raffle_vacancies' => $raffleVacancies,
+                    'remaining' => $raffleVacancies,
                     'categories_sectors_id' => $sector->pivot->id,
                     'selected' => [],
                     'subscribers_1st' => 0,
@@ -333,10 +353,16 @@ class RaffleController extends Controller
                         'updated_at' => now(),
                     ]);
 
+                    $servantStepText = $sub->is_fee_paid
+                        ? 'Acesse a aba Minhas Inscrições para enviar sua foto recente e confirmar sua participação.'
+                        : 'Acesse a aba Minhas Inscrições para concluir o pagamento pendente e enviar sua foto recente.';
+
                     \App\Models\InboxMessage::create([
                         'user_id' => $sub->user_id,
                         'title' => 'Você foi convocado!',
-                        'content' => "Parabéns! Você foi convocado(a) como Servo(a) no setor {$sectorData['sector_name']} para a atividade {$activity->name}. Acesse a aba Minhas Inscrições para mais detalhes."
+                        'content' => "Parabéns! Você foi convocado(a) como Servo(a) no setor {$sectorData['sector_name']} para a atividade {$activity->name}. {$servantStepText}",
+                        'action_type' => $sub->is_fee_paid ? null : 'pay_subscription',
+                        'action_id' => $sub->is_fee_paid ? null : $sub->id,
                     ]);
 
                     $totalSelected++;
@@ -365,6 +391,7 @@ class RaffleController extends Controller
                     'sector_name' => $sectorData['sector_name'],
                     'vacancies' => $sectorData['raffle_vacancies'],
                     'selected' => count($sectorData['selected']),
+                    'subscribers' => $sectorData['subscribers_1st'] + $sectorData['subscribers_2nd'],
                     'subscribers_1st_pref' => $sectorData['subscribers_1st'],
                     'subscribers_2nd_pref' => $sectorData['subscribers_2nd'],
                 ];
@@ -399,10 +426,16 @@ class RaffleController extends Controller
                 ]);
 
                 if ($sub->user_id) {
+                    $camperStepText = $sub->is_fee_paid
+                        ? 'Acesse a aba Minhas Inscrições para enviar sua foto recente e preencher o formulário obrigatório.'
+                        : 'Acesse a aba Minhas Inscrições para concluir o pagamento pendente, enviar sua foto e confirmar sua vaga.';
+
                     \App\Models\InboxMessage::create([
                         'user_id' => $sub->user_id,
                         'title' => 'Você foi sorteado!',
-                        'content' => "Parabéns! Você foi sorteado(a) como Campista para a atividade {$activity->name}. Acesse a aba Minhas Inscrições para realizar o pagamento e confirmar sua vaga."
+                        'content' => "Parabéns! Você foi sorteado(a) como Campista para a atividade {$activity->name}. {$camperStepText}",
+                        'action_type' => $sub->is_fee_paid ? null : 'pay_subscription',
+                        'action_id' => $sub->is_fee_paid ? null : $sub->id,
                     ]);
                 }
             }
@@ -469,10 +502,16 @@ class RaffleController extends Controller
                     $selectedCount++;
 
                     if ($sub->user_id) {
+                        $coupleStepText = $sub->is_fee_paid
+                            ? 'Acesse a aba Minhas Inscrições para enviar sua foto recente e preencher o formulário obrigatório.'
+                            : 'Acesse a aba Minhas Inscrições para concluir o pagamento pendente, enviar sua foto e confirmar sua vaga.';
+
                         \App\Models\InboxMessage::create([
                             'user_id' => $sub->user_id,
                             'title' => 'Você foi sorteado!',
-                            'content' => "Parabéns! Vocês foram sorteados(as) como casal Campista para a atividade {$activity->name}. Acesse a aba Minhas Inscrições para realizar o pagamento e confirmar sua vaga.",
+                            'content' => "Parabéns! Vocês foram sorteados(as) como casal Campista para a atividade {$activity->name}. {$coupleStepText}",
+                            'action_type' => $sub->is_fee_paid ? null : 'pay_subscription',
+                            'action_id' => $sub->is_fee_paid ? null : $sub->id,
                         ]);
                     }
                 }

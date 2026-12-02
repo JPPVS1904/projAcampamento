@@ -38,4 +38,11 @@ class Activity extends Model
     {
         return $this->hasMany(PreRegistration::class);
     }
+
+    public function sectors()
+    {
+        return $this->belongsToMany(Sector::class, 'activity_sectors')
+            ->withPivot('id', 'base_vacancies', 'raffle_vacancies')
+            ->withTimestamps();
+    }
 }

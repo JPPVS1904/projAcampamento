@@ -8,9 +8,11 @@ use App\Http\Requests\Api\V1\StoreUserRequest;
 use App\Http\Resources\V1\UserResource;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
+use Laravel\Sanctum\PersonalAccessToken;
 
 class AuthController extends Controller
 {
@@ -19,6 +21,7 @@ class AuthController extends Controller
         $validated = $request->validated();
         $validated['is_admin'] = false;
         $validated['is_counselor'] = false;
+        $validated['photo'] = null;
         $addressData = $validated['address'] ?? null;
         unset($validated['address']);
 
@@ -33,7 +36,7 @@ class AuthController extends Controller
         });
 
         return response()->json([
-            'data' => UserResource::make($user->load(['maritalStatus', 'address'])),
+            'data' => UserResource::make($user->load(['maritalStatus', 'address']))->withFullCpf(),
         ], 201);
     }
 
@@ -55,15 +58,22 @@ class AuthController extends Controller
         $token = $user->createToken('api', ['*'], $expiresAt)->plainTextToken;
 
         return response()->json([
-            'data' => UserResource::make($user),
+            'data' => UserResource::make($user)->withFullCpf(),
             'token' => $token,
         ]);
     }
 
-    public function logout(): JsonResponse
+    public function logout(Request $request): JsonResponse
     {
-        auth()->user()->tokens()->delete();
+        $user = $request->user();
+        $currentToken = $user?->currentAccessToken();
 
-        return response()->json(['message' => 'Logged out successfully.']);
+        if ($currentToken instanceof PersonalAccessToken) {
+            $currentToken->delete();
+        } else {
+            $user?->tokens()->delete();
+        }
+
+        return response()->json(['message' => 'Sessão encerrada com sucesso.']);
     }
 }

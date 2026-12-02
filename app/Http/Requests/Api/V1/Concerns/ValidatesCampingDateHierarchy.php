@@ -159,6 +159,11 @@ trait ValidatesCampingDateHierarchy
             'activitable_data.ticket_price.min' => 'O Preço do Ingresso do Evento não pode ser menor que R$ 0,00.',
             'activitable_data.ticket_price.integer' => 'O Preço do Ingresso do Evento deve ser um valor inteiro igual ou maior que zero.',
             'activitable_data.ticket_price.required_if' => 'Informe o Preço do Ingresso do Evento.',
+            'activitable_data.notice.url' => 'O link do Edital deve ser uma URL válida iniciada por http:// ou https://.',
+            'activitable_data.term.url' => 'O link dos Termos deve ser uma URL válida iniciada por http:// ou https://.',
+            'activitable_data.camper_payment_link.url' => 'O link de pagamento de campistas deve ser uma URL válida iniciada por http:// ou https://.',
+            'activitable_data.servant_payment_link.url' => 'O link de pagamento de servos deve ser uma URL válida iniciada por http:// ou https://.',
+            'activitable_data.payment_link.url' => 'O link de pagamento do evento deve ser uma URL válida iniciada por http:// ou https://.',
         ];
     }
 }

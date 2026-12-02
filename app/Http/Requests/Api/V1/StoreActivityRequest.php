@@ -38,8 +38,8 @@ class StoreActivityRequest extends FormRequest
 
             // ── Camping fields ──
             // Edital e termos
-            'activitable_data.notice' => ['nullable', 'string', 'max:255'],
-            'activitable_data.term' => ['nullable', 'string', 'max:255'],
+            'activitable_data.notice' => ['nullable', 'url:http,https', 'max:255'],
+            'activitable_data.term' => ['nullable', 'url:http,https', 'max:255'],
             // Taxas
             'activitable_data.camper_fee' => ['required_if:activitable_type,' . Camping::class, 'numeric', 'min:0'],
             'activitable_data.servant_fee' => ['required_if:activitable_type,' . Camping::class, 'numeric', 'min:0'],
@@ -57,12 +57,18 @@ class StoreActivityRequest extends FormRequest
             // Datas de registro
             'activitable_data.camper_registration_start_date' => ['required_if:activitable_type,' . Camping::class, 'date'],
             'activitable_data.camper_registration_end_date' => ['required_if:activitable_type,' . Camping::class, 'date'],
-            'activitable_data.camper_payment_link' => ['nullable', 'string', 'max:255'],
+            'activitable_data.camper_payment_link' => ['nullable', 'url:http,https', 'max:255'],
             'activitable_data.camper_payment_date' => ['nullable', 'date'],
             'activitable_data.servant_registration_start_date' => ['required_if:activitable_type,' . Camping::class, 'date'],
             'activitable_data.servant_registration_end_date' => ['required_if:activitable_type,' . Camping::class, 'date'],
-            'activitable_data.servant_payment_link' => ['nullable', 'string', 'max:255'],
+            'activitable_data.servant_payment_link' => ['nullable', 'url:http,https', 'max:255'],
             'activitable_data.servant_payment_date' => ['nullable', 'date'],
+
+            // Vagas isoladas por setor para esta atividade
+            'sector_vacancies' => ['sometimes', 'array'],
+            'sector_vacancies.*.sector_id' => ['required_with:sector_vacancies', 'integer', 'exists:sectors,id'],
+            'sector_vacancies.*.base_vacancies' => ['required_with:sector_vacancies', 'integer', 'min:0'],
+            'sector_vacancies.*.raffle_vacancies' => ['nullable', 'integer', 'min:0'],
 
             // ── Event fields ──
             // minimal_age, maximal_age e raffle_* são auto-preenchidos pelo backend
@@ -70,7 +76,7 @@ class StoreActivityRequest extends FormRequest
             'activitable_data.minimal_age' => ['required_if:activitable_type,' . Event::class, 'integer', 'min:0'],
             'activitable_data.ticket_price' => ['required_if:activitable_type,' . Event::class, 'integer', 'min:0'],
             'activitable_data.sale_start_date' => ['required_if:activitable_type,' . Event::class, 'date'],
-            'activitable_data.payment_link' => ['nullable', 'string', 'max:255'],
+            'activitable_data.payment_link' => ['nullable', 'url:http,https', 'max:255'],
         ];
     }
 

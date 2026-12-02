@@ -13,7 +13,7 @@ class CategoryController extends Controller
      */
     public function index()
     {
-        return response()->json(Category::with(['sectors', 'questions'])->get());
+        return response()->json(Category::with(['sectors', 'questions.options', 'questions.dependsOnOption'])->get());
     }
 
     /**
@@ -34,7 +34,7 @@ class CategoryController extends Controller
      */
     public function show(Category $category)
     {
-        return response()->json($category->load(['sectors', 'questions']));
+        return response()->json($category->load(['sectors', 'questions.options', 'questions.dependsOnOption']));
     }
 
     /**

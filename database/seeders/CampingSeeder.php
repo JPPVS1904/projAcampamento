@@ -6,6 +6,7 @@ use App\Models\Camping;
 use App\Models\Category;
 use Carbon\Carbon;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Str;
 
 class CampingSeeder extends Seeder
 {
@@ -151,7 +152,7 @@ class CampingSeeder extends Seeder
             paymentDate: Carbon::now()->subDays(4),
         );
 
-        // 4. Acampamento Futuro PRONTO PARA SORTEIO HOJE (data do sorteio já passou e sem sorteados ainda)
+        // 4. Acampamento Futuro PRONTO PARA SORTEIO HOJE (inscrições encerradas ontem e data do sorteio já chegou)
         $juvenilCategory = $categoriesByName['Acampamento Juvenil'];
         $this->createCampingActivity(
             category: $juvenilCategory,
@@ -168,9 +169,31 @@ class CampingSeeder extends Seeder
             plannedWoman: 4,
             plannedCouple: 0,
             regStart: Carbon::now()->subDays(15),
-            regEnd: Carbon::now()->addDays(5),
+            regEnd: Carbon::now()->subDay(),
             raffleDate: Carbon::now()->subHours(2), // Já pode sortear hoje!
             paymentDate: Carbon::now()->addDays(12),
+        );
+
+        // 4b. Acampamento Futuro EM FASE DE CONFIRMAÇÃO PÓS-SORTEIO (sorteio realizado, prazo aberto para foto/formulário/revisão)
+        $seniorConfirmationCategory = $categoriesByName['Acampamento Sênior'];
+        $this->createCampingActivity(
+            category: $seniorConfirmationCategory,
+            name: 'Acampamento Sênior - Em Fase de Confirmação',
+            place: 'Sítio Recanto São Miguel',
+            image: 'https://images.unsplash.com/photo-1510312305653-8ed496efae75?auto=format&fit=crop&w=1200&q=80',
+            startDate: Carbon::now()->addDays(20),
+            durationDays: 4,
+            minAge: 25,
+            maxAge: 60,
+            camperFee: 220.00,
+            servantFee: 120.00,
+            plannedMan: 10,
+            plannedWoman: 10,
+            plannedCouple: 4,
+            regStart: Carbon::now()->subDays(20),
+            regEnd: Carbon::now()->subDays(6),
+            raffleDate: Carbon::now()->subDays(4),
+            paymentDate: Carbon::now()->addDays(8),
         );
 
         // 5. Acampamentos Desabilitados (Soft Delete — 1 passado e 1 futuro, para testar toggle admin)
@@ -244,10 +267,13 @@ class CampingSeeder extends Seeder
         Carbon $paymentDate,
     ): array {
         $totalVacancies = $plannedMan + $plannedWoman + ($plannedCouple * 2);
+        $slug = Str::slug($name);
+        $generalRegStart = $raffleDate->copy();
+        $generalRegEnd = $paymentDate->copy();
 
         $camping = Camping::create([
-            'notice' => 'Edital oficial - ' . $name,
-            'term' => 'Termo de responsabilidade e autorização - ' . $name,
+            'notice' => "https://comunidadesaomiguel.org/editais/{$slug}",
+            'term' => "https://comunidadesaomiguel.org/termos/{$slug}",
             'image' => $image,
             'minimal_age' => $minAge,
             'maximal_age' => $maxAge,
@@ -266,12 +292,12 @@ class CampingSeeder extends Seeder
             'raffle_servant_subscription_start_date' => $regStart,
             'raffle_servant_subscription_end_date' => $regEnd,
             'raffle_servant_date' => $raffleDate,
-            'camper_registration_start_date' => $regStart,
-            'camper_registration_end_date' => $regEnd,
+            'camper_registration_start_date' => $generalRegStart,
+            'camper_registration_end_date' => $generalRegEnd,
             'camper_payment_link' => 'https://pagamentos.comunidadesaomiguel.org/campista',
             'camper_payment_date' => $paymentDate,
-            'servant_registration_start_date' => $regStart,
-            'servant_registration_end_date' => $regEnd,
+            'servant_registration_start_date' => $generalRegStart,
+            'servant_registration_end_date' => $generalRegEnd,
             'servant_payment_link' => 'https://pagamentos.comunidadesaomiguel.org/servo',
             'servant_payment_date' => $paymentDate,
         ]);

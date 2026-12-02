@@ -14,6 +14,27 @@ class ActivityResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        $sectorVacancies = [];
+        if ($this->relationLoaded('sectors') && $this->sectors->isNotEmpty()) {
+            $sectorVacancies = $this->sectors->map(fn ($sector) => [
+                'id' => $sector->id,
+                'sector_id' => $sector->id,
+                'name' => $sector->name,
+                'place' => $sector->place,
+                'base_vacancies' => (int) $sector->pivot->base_vacancies,
+                'raffle_vacancies' => (int) $sector->pivot->raffle_vacancies,
+            ])->values()->all();
+        } elseif ($this->relationLoaded('category') && $this->category && $this->category->relationLoaded('sectors')) {
+            $sectorVacancies = $this->category->sectors->map(fn ($sector) => [
+                'id' => $sector->id,
+                'sector_id' => $sector->id,
+                'name' => $sector->name,
+                'place' => $sector->place,
+                'base_vacancies' => (int) $sector->pivot->base_vacancies,
+                'raffle_vacancies' => (int) $sector->pivot->raffle_vacancies,
+            ])->values()->all();
+        }
+
         return [
             'id' => $this->id,
             'name' => $this->name,
@@ -26,6 +47,7 @@ class ActivityResource extends JsonResource
             'pre_registrations_count' => $this->pre_registrations_count ?? 0,
             'category_id' => $this->category_id,
             'category' => $this->whenLoaded('category'),
+            'sector_vacancies' => $sectorVacancies,
             'activitable_type' => $this->activitable_type,
             'activitable_id' => $this->activitable_id,
             'activitable' => $this->whenLoaded('activitable'),

@@ -3,14 +3,17 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Http\Resources\V1\SubscriptionResource;
 use Illuminate\Http\Request;
 
 use App\Models\Activity;
+use App\Models\Camping;
 use App\Models\CampingPreRegistration;
 use App\Models\CoupleInvitation;
 use App\Models\InboxMessage;
 use App\Models\PreRegistration;
 use App\Models\User;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -25,7 +28,40 @@ class CoupleInvitationController extends Controller
         ]);
 
         $inviter = Auth::user();
-        $activityId = $validated['activity_id'];
+        $activityId = (int) $validated['activity_id'];
+
+        $activity = Activity::with('activitable')->find($activityId);
+        if (! $activity || $activity->activitable_type !== Camping::class || ! $activity->activitable) {
+            throw ValidationException::withMessages([
+                'activity_id' => ['Convites de casal só estão disponíveis para acampamentos ativos.'],
+            ]);
+        }
+
+        if ($activity->start_date) {
+            $activityEnd = Carbon::parse($activity->start_date)->addDays((int) ($activity->duration_days ?? 0));
+            if ($activityEnd->lt(now())) {
+                throw ValidationException::withMessages([
+                    'activity_id' => ['Esta atividade já foi encerrada e não aceita novas inscrições.'],
+                ]);
+            }
+        }
+
+        $camping = $activity->activitable;
+        if ($camping->raffle_camper_subscription_start_date && now()->lt(Carbon::parse($camping->raffle_camper_subscription_start_date)->startOfDay())) {
+            throw ValidationException::withMessages([
+                'activity_id' => ['O período de inscrições para campistas ainda não começou.'],
+            ]);
+        }
+        if ($camping->raffle_camper_subscription_end_date && now()->gt(Carbon::parse($camping->raffle_camper_subscription_end_date)->endOfDay())) {
+            throw ValidationException::withMessages([
+                'activity_id' => ['O período de inscrições para campistas já foi encerrado.'],
+            ]);
+        }
+        if (RaffleController::hasRaffleOccurred($activityId, 'Campista')) {
+            throw ValidationException::withMessages([
+                'activity_id' => ['O sorteio de campistas já foi realizado e não aceita novas inscrições.'],
+            ]);
+        }
 
         $spouseCpfClean = preg_replace('/\D/', '', $validated['spouse_cpf']);
         if (strlen($spouseCpfClean) !== 11) {
@@ -144,12 +180,31 @@ class CoupleInvitationController extends Controller
             }
 
             if ($activity->start_date) {
-                $activityEnd = \Carbon\Carbon::parse($activity->start_date)->addDays((int) ($activity->duration_days ?? 0));
+                $activityEnd = Carbon::parse($activity->start_date)->addDays((int) ($activity->duration_days ?? 0));
                 if ($activityEnd->lt(now())) {
                     throw ValidationException::withMessages([
                         'activity_id' => ['Esta atividade já foi encerrada e não aceita novas inscrições.'],
                     ]);
                 }
+            }
+
+            if ($activity->activitable_type !== Camping::class || ! $activity->activitable) {
+                throw ValidationException::withMessages([
+                    'activity_id' => ['Esta atividade não suporta inscrição em casal.'],
+                ]);
+            }
+
+            $camping = $activity->activitable;
+            if ($camping->raffle_camper_subscription_end_date && now()->gt(Carbon::parse($camping->raffle_camper_subscription_end_date)->endOfDay())) {
+                throw ValidationException::withMessages([
+                    'activity_id' => ['O período de inscrições para campistas já foi encerrado.'],
+                ]);
+            }
+
+            if (RaffleController::hasRaffleOccurred((int) $invitation->activity_id, 'Campista')) {
+                throw ValidationException::withMessages([
+                    'activity_id' => ['O sorteio de campistas já foi realizado para este acampamento.'],
+                ]);
             }
 
             $alreadySubscribed = PreRegistration::where('activity_id', $invitation->activity_id)
@@ -248,7 +303,9 @@ class CoupleInvitationController extends Controller
 
             return response()->json([
                 'message' => 'Convite aceito e inscrições criadas com sucesso!',
-                'data' => $preRegInvitee->load(['activity.activitable', 'activity.category', 'campingPreRegistration'])
+                'data' => SubscriptionResource::make(
+                    $preRegInvitee->load(['activity.activitable', 'activity.category', 'campingPreRegistration', 'user'])
+                ),
             ]);
         });
     }
