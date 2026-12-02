@@ -5,29 +5,30 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\Activity;
 use App\Models\Camping;
-use App\Models\MaritalStatus;
 use App\Models\PreRegistration;
 use App\Models\SelectionMethod;
+use App\Services\CoupleCancellationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class RaffleController extends Controller
 {
+    public function __construct(
+        private readonly CoupleCancellationService $coupleCancellationService,
+    ) {}
+
     private function resolveRaffleSelectionMethodId(): int
     {
         return (int) (SelectionMethod::where('method', 'like', '%Sorteio%')->value('id') ?? 1);
     }
 
-    private function resolveMarriedStatusId(): int
-    {
-        return (int) (MaritalStatus::where('title', 'like', 'Casado%')->value('id') ?? 2);
-    }
     /**
      * List active campings with their raffle status.
      */
     public function index(Request $request): JsonResponse
     {
+        $this->coupleCancellationService->resolveExpiredConfirmations();
         $query = Activity::with(['activitable', 'category.sectors'])
             ->where('activitable_type', Camping::class);
 
@@ -149,21 +150,22 @@ class RaffleController extends Controller
                 return response()->json(['message' => 'O sorteio de campistas já foi realizado para este acampamento.'], 422);
             }
 
+            // Antes do sorteio, resolve automaticamente quaisquer notificações pendentes de cancelamento de cônjuge
+            $this->coupleCancellationService->resolveExpiredConfirmations($activityId, null, true);
+
             // Get all camper pre-registrations with user data
             $allCamperSubs = PreRegistration::with(['user', 'campingPreRegistration'])
                 ->where('activity_id', $activityId)
                 ->where('subscription_type', 'Campista')
                 ->get();
 
-            $marriedStatusId = $this->resolveMarriedStatusId();
             $selectionMethodId = $this->resolveRaffleSelectionMethodId();
 
-            // Separate subscribers by type (explicit spouse_id or married status => couple)
-            $couples = $allCamperSubs->filter(function ($sub) use ($marriedStatusId) {
-                return $sub->user && (
-                    ($sub->campingPreRegistration && $sub->campingPreRegistration->spouse_id !== null)
-                    || (int) $sub->user->marital_status_id === $marriedStatusId
-                );
+            // Separate subscribers by vacancy category: explicit spouse_id => couple; otherwise individual gender
+            $couples = $allCamperSubs->filter(function ($sub) {
+                return $sub->user
+                    && $sub->campingPreRegistration
+                    && $sub->campingPreRegistration->spouse_id !== null;
             });
 
             $coupleSubIds = $couples->pluck('id');

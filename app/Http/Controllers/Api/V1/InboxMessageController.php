@@ -3,12 +3,19 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Services\CoupleCancellationService;
 use Illuminate\Http\Request;
 
 class InboxMessageController extends Controller
 {
+    public function __construct(
+        private readonly CoupleCancellationService $coupleCancellationService,
+    ) {}
+
     public function index(Request $request)
     {
+        $this->coupleCancellationService->resolveExpiredConfirmations(null, $request->user()->id);
+
         $messages = \App\Models\InboxMessage::where('user_id', $request->user()->id)
             ->orderBy('created_at', 'desc')
             ->get();

@@ -2,7 +2,9 @@
 
 namespace App\Http\Resources\V1;
 
+use App\Models\Camping;
 use App\Models\PreRegistration;
+use App\Services\SubscriptionApprovalService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Facades\DB;
@@ -29,9 +31,25 @@ class SubscriptionResource extends JsonResource
                 ->value('sectors.name');
         }
 
+        $vacancyCategory = null;
+        if (
+            $this->subscription_type === 'Campista'
+            && $this->relationLoaded('activity')
+            && $this->activity?->activitable_type === Camping::class
+        ) {
+            if ($this->relationLoaded('campingPreRegistration') && $this->campingPreRegistration && $this->campingPreRegistration->spouse_id !== null) {
+                $vacancyCategory = 'Casal';
+            } elseif ($this->relationLoaded('user') && $this->user) {
+                $vacancyCategory = $this->user->sex === 'F' ? 'Feminina' : 'Masculina';
+            }
+        }
+
+        $isApto = app(SubscriptionApprovalService::class)->isApto($this->resource);
+
         return [
             'id' => $this->id,
             'subscription_type' => $this->subscription_type,
+            'vacancy_category' => $vacancyCategory,
             'paid_the_fee' => (bool) $this->is_fee_paid,
             'was_selected' => $campingPreReg && isset($campingPreReg->selection_method_id)
                 ? $campingPreReg->selection_method_id !== null
@@ -40,7 +58,8 @@ class SubscriptionResource extends JsonResource
             'substitute_position' => $campingPreReg->substitute_position ?? null,
             'spouse_id' => $campingPreReg->spouse_id ?? null,
             'is_quitter' => $campingPreReg ? (bool) ($campingPreReg->is_quitter ?? false) : false,
-            'is_approved' => $campingPreReg ? (bool) ($campingPreReg->is_approved ?? false) : false,
+            'is_apto' => $isApto,
+            'is_approved' => $isApto,
             'has_taken_new_photo' => $campingPreReg ? (bool) ($campingPreReg->has_taken_new_photo ?? false) : false,
             'allocated_sector' => $allocatedSector,
             'has_answered_form' => $this->answers()->exists(),

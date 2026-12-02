@@ -74,6 +74,8 @@ Route::prefix('v1')->name('api.v1.')->group(function () {
         // Inscrições do usuário (ownership/staff validados no SubscriptionController)
         Route::post('subscriptions/{subscription}/pay', [SubscriptionController::class, 'pay'])->name('subscriptions.pay');
         Route::post('subscriptions/{subscription}/photo', [SubscriptionController::class, 'uploadPhoto'])->name('subscriptions.photo');
+        Route::post('subscriptions/{subscription}/couple-cancellation/keep', [SubscriptionController::class, 'keepAfterSpouseCancellation'])->name('subscriptions.couple-cancellation.keep');
+        Route::post('subscriptions/{subscription}/couple-cancellation/cancel', [SubscriptionController::class, 'cancelAfterSpouseCancellation'])->name('subscriptions.couple-cancellation.cancel');
         Route::apiResource('subscriptions', SubscriptionController::class);
 
         // Respostas de questionário (ownership/staff validados no AnswerController)
@@ -103,10 +105,8 @@ Route::prefix('v1')->name('api.v1.')->group(function () {
             Route::get('raffles', [RaffleController::class, 'index'])->name('raffles.index');
             Route::get('raffles/{activity}/list', [RaffleController::class, 'listRaffle'])->name('raffles.list');
 
-            // Painel de revisão e devolução de formulário
+            // Visualização de formulários e devolução para correção
             Route::get('reviews', [ReviewController::class, 'index'])->name('reviews.index');
-            Route::post('reviews/{id}/approve', [ReviewController::class, 'approve'])->name('reviews.approve');
-            Route::post('reviews/{id}/reject', [ReviewController::class, 'reject'])->name('reviews.reject');
             Route::post('subscriptions/{subscription}/return-form', [SubscriptionController::class, 'returnForm'])->name('subscriptions.return-form');
         });
 

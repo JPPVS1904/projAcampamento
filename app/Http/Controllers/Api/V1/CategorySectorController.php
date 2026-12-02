@@ -17,6 +17,7 @@ class CategorySectorController extends Controller
         $sectors = $category->sectors()->get()->map(function ($sector) {
             return [
                 'id' => $sector->id,
+                'sector_id' => $sector->id,
                 'name' => $sector->name,
                 'place' => $sector->place,
                 'pivot_id' => $sector->pivot->id,
@@ -55,14 +56,14 @@ class CategorySectorController extends Controller
     /**
      * Update pivot data (vacancies) for a category-sector link.
      */
-    public function update(Request $request, Category $category, int $sectorId): JsonResponse
+    public function update(Request $request, Category $category, int $sector): JsonResponse
     {
         $validated = $request->validate([
             'base_vacancies' => ['sometimes', 'integer', 'min:0'],
             'raffle_vacancies' => ['sometimes', 'integer', 'min:0'],
         ]);
 
-        $category->sectors()->updateExistingPivot($sectorId, $validated);
+        $category->sectors()->updateExistingPivot($sector, $validated);
 
         return response()->json(['message' => 'Vagas atualizadas com sucesso.']);
     }
@@ -70,9 +71,9 @@ class CategorySectorController extends Controller
     /**
      * Detach a sector from a category.
      */
-    public function destroy(Category $category, int $sectorId): JsonResponse
+    public function destroy(Category $category, int $sector): JsonResponse
     {
-        $category->sectors()->detach($sectorId);
+        $category->sectors()->detach($sector);
 
         return response()->json(null, 204);
     }

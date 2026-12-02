@@ -4,10 +4,15 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\Answer;
+use App\Models\CampingPreRegistration;
+use App\Services\SubscriptionApprovalService;
 use Illuminate\Http\Request;
 
 class AnswerController extends Controller
 {
+    public function __construct(
+        private readonly SubscriptionApprovalService $approvalService,
+    ) {}
     /**
      * Display a listing of the resource.
      */
@@ -58,13 +63,14 @@ class AnswerController extends Controller
             );
         }
 
-        // Garante que o registro na tabela camping_pre_registrations exista para que apareça na avaliação
+        // Garante que o registro na tabela camping_pre_registration exista
         if (!$preReg->campingPreRegistration) {
-            $preReg->campingPreRegistration()->create([
+            $campingPreReg = CampingPreRegistration::create([
                 'is_approved' => false,
                 'is_quitter' => false,
-                'selection_method_id' => null
+                'selection_method_id' => null,
             ]);
+            $preReg->update(['camping_pre_registration_id' => $campingPreReg->id]);
         }
 
         if ($preReg->is_form_returned) {
@@ -74,6 +80,9 @@ class AnswerController extends Controller
                 'returned_fields' => null,
             ]);
         }
+
+        // Sincroniza aprovação automática se o campista já estiver Apto
+        $this->approvalService->syncApprovalStatus($preReg);
 
         return response()->json(['message' => 'Respostas salvas com sucesso.']);
     }

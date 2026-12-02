@@ -325,9 +325,8 @@ test('edicao de perfil limpa prefixo SN ao informar numero e valida CPF unico pa
         ->assertJsonValidationErrors(['cpf']);
 });
 
-test('sorteio de casais sorteia pares vinculados juntos e rejeicao na revisao convoca remanescente', function () {
+test('sorteio de casais sorteia pares vinculados juntos e desistencia convoca remanescente', function () {
     $admin = createTestUser(['is_admin' => true]);
-    $counselor = createTestUser(['is_counselor' => true]);
     $activity = createTestCampingActivity($this->category);
     $activity->activitable->update([
         'planned_man_vacancies' => 0,
@@ -384,13 +383,15 @@ test('sorteio de casais sorteia pares vinculados juntos e rejeicao na revisao co
     expect($pair2A->selection_method_id)->toBe($pair2B->selection_method_id);
     expect($pair1A->selection_method_id !== null)->not->toBe($pair2A->selection_method_id !== null);
 
-    // Rejeitar o casal sorteado na revisão deve convocar automaticamente o casal remanescente
+    // Desistência do casal sorteado deve convocar automaticamente o casal remanescente
     $selectedSub = $pair1A->selection_method_id !== null ? $sub1A : $sub2A;
     $waitingPairA = $pair1A->selection_method_id !== null ? $pair2A : $pair1A;
     $waitingPairB = $pair1A->selection_method_id !== null ? $pair2B : $pair1B;
 
-    Sanctum::actingAs($counselor);
-    $this->postJson("/api/v1/reviews/{$selectedSub->id}/reject")->assertStatus(200);
+    Sanctum::actingAs($admin);
+    $this->patchJson("/api/v1/subscriptions/{$selectedSub->id}", [
+        'is_quitter' => true,
+    ])->assertStatus(200);
 
     $waitingPairA->refresh();
     $waitingPairB->refresh();

@@ -2,13 +2,17 @@
 
 namespace App\Http\Requests\Api\V1;
 
+use App\Http\Requests\Api\V1\Concerns\ValidatesCampingDateHierarchy;
+use App\Models\Activity;
 use App\Models\Camping;
 use App\Models\Event;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
 
 class UpdateActivityRequest extends FormRequest
 {
+    use ValidatesCampingDateHierarchy;
     public function authorize(): bool
     {
         return true;
@@ -62,5 +66,31 @@ class UpdateActivityRequest extends FormRequest
             'activitable_data.sale_start_date' => ['sometimes', 'date'],
             'activitable_data.payment_link' => ['sometimes', 'nullable', 'string', 'max:255'],
         ];
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function messages(): array
+    {
+        return $this->activityFeeMessages();
+    }
+
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator) {
+            if (! $this->has('activitable_data')) {
+                return;
+            }
+
+            /** @var Activity|null $activity */
+            $activity = $this->route('activity');
+            $activitableType = $this->input('activitable_type') ?? $activity?->activitable_type;
+            $baseData = ($activity && $activity->activitable_type === Camping::class && $activity->activitable)
+                ? $activity->activitable->toArray()
+                : [];
+
+            $this->validateCampingDateHierarchy($validator, $activitableType, $baseData);
+        });
     }
 }

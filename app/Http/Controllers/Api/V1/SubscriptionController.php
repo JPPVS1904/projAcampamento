@@ -7,10 +7,12 @@ use App\Http\Resources\V1\SubscriptionResource;
 use App\Models\Activity;
 use App\Models\CampingPreRegistration;
 use App\Models\InboxMessage;
-use App\Models\MaritalStatus;
 use App\Models\PreRegistration;
 use App\Models\SelectionMethod;
 use App\Models\User;
+use App\Services\CoupleCancellationService;
+use App\Services\SubscriptionApprovalService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
@@ -19,6 +21,11 @@ use Illuminate\Validation\ValidationException;
 
 class SubscriptionController extends Controller
 {
+    public function __construct(
+        private readonly CoupleCancellationService $coupleCancellationService,
+        private readonly SubscriptionApprovalService $approvalService,
+    ) {}
+
     private function isStaff(?User $user): bool
     {
         return (bool) ($user && ($user->is_admin || $user->is_counselor));
@@ -29,11 +36,6 @@ class SubscriptionController extends Controller
         return (int) (SelectionMethod::where('method', 'like', '%Sorteio%')->value('id') ?? 1);
     }
 
-    private function resolveMarriedStatusId(): int
-    {
-        return (int) (MaritalStatus::where('title', 'like', 'Casado%')->value('id') ?? 2);
-    }
-
     /**
      * List subscriptions (pre_registrations), optionally filtered by user_id.
      */
@@ -41,6 +43,11 @@ class SubscriptionController extends Controller
     {
         $actor = $request->user();
         $isStaff = $this->isStaff($actor);
+
+        $this->coupleCancellationService->resolveExpiredConfirmations(
+            $request->filled('activity_id') ? (int) $request->input('activity_id') : null,
+            ! $isStaff ? $actor->id : ($request->filled('user_id') ? (int) $request->input('user_id') : null),
+        );
 
         $query = PreRegistration::with([
             'activity.activitable',
@@ -269,8 +276,13 @@ class SubscriptionController extends Controller
             abort(403, 'Você não tem permissão para visualizar esta inscrição.');
         }
 
+        $this->coupleCancellationService->resolveExpiredConfirmations(
+            $subscription->activity_id,
+            $subscription->user_id,
+        );
+
         return SubscriptionResource::make(
-            $subscription->load(['activity.activitable', 'activity.category', 'campingPreRegistration', 'user'])
+            $subscription->fresh()->load(['activity.activitable', 'activity.category', 'campingPreRegistration', 'user'])
         );
     }
 
@@ -373,7 +385,7 @@ class SubscriptionController extends Controller
             abort(403, 'Você não tem permissão para cancelar esta inscrição.');
         }
 
-        $subscription->loadMissing('campingPreRegistration');
+        $subscription->loadMissing(['campingPreRegistration', 'activity.activitable', 'user']);
         $wasSelected = $subscription->campingPreRegistration
             && $subscription->campingPreRegistration->selection_method_id !== null;
 
@@ -383,14 +395,134 @@ class SubscriptionController extends Controller
             ]);
         }
 
-        DB::transaction(function () use ($subscription) {
+        $spouseUserId = ($subscription->subscription_type === 'Campista' && $subscription->campingPreRegistration)
+            ? $subscription->campingPreRegistration->spouse_id
+            : null;
+
+        DB::transaction(function () use ($subscription, $spouseUserId) {
+            $this->coupleCancellationService->clearPendingForSubscription($subscription->id);
+
             if ($subscription->campingPreRegistration) {
                 $subscription->campingPreRegistration->delete();
             }
             $subscription->delete();
+
+            if ($spouseUserId !== null) {
+                $this->coupleCancellationService->notifySpouseOnCancellation($subscription, (int) $spouseUserId);
+            }
         });
 
         return response()->noContent();
+    }
+
+    /**
+     * Cônjuge opta por CONTINUAR inscrito após o parceiro cancelar a inscrição em casal.
+     * Altera a categoria de inscrição de Casal para a categoria de seu respectivo gênero.
+     */
+    public function keepAfterSpouseCancellation(Request $request, PreRegistration $subscription): JsonResponse
+    {
+        $actor = $request->user();
+        if ($subscription->user_id !== $actor->id) {
+            return response()->json(['message' => 'Acesso negado.'], 403);
+        }
+
+        return DB::transaction(function () use ($subscription, $actor): JsonResponse {
+            $message = InboxMessage::where('user_id', $actor->id)
+                ->where('action_type', CoupleCancellationService::ACTION_TYPE)
+                ->where('action_id', $subscription->id)
+                ->lockForUpdate()
+                ->first();
+
+            if (! $message) {
+                return response()->json([
+                    'message' => 'Esta solicitação já foi respondida ou encerrada.',
+                ], 400);
+            }
+
+            $subscription->loadMissing(['campingPreRegistration', 'user', 'activity.activitable', 'activity.category']);
+
+            if ($subscription->campingPreRegistration) {
+                $subscription->campingPreRegistration->update(['spouse_id' => null]);
+            }
+
+            $this->coupleCancellationService->clearPendingForSubscription($subscription->id);
+            $message->update(['action_type' => null, 'is_read' => true]);
+
+            $genderCategory = $this->coupleCancellationService->getGenderCategoryLabel($subscription->user);
+
+            return response()->json([
+                'message' => "Sua inscrição foi mantida e alterada para a categoria {$genderCategory}.",
+                'vacancy_category' => $genderCategory,
+                'data' => SubscriptionResource::make(
+                    $subscription->fresh()->load(['activity.activitable', 'activity.category', 'campingPreRegistration', 'user'])
+                ),
+            ]);
+        });
+    }
+
+    /**
+     * Cônjuge opta por NÃO continuar inscrito após o parceiro cancelar a inscrição em casal.
+     */
+    public function cancelAfterSpouseCancellation(Request $request, PreRegistration $subscription): JsonResponse
+    {
+        $actor = $request->user();
+        if ($subscription->user_id !== $actor->id) {
+            return response()->json(['message' => 'Acesso negado.'], 403);
+        }
+
+        return DB::transaction(function () use ($subscription, $actor): JsonResponse {
+            $message = InboxMessage::where('user_id', $actor->id)
+                ->where('action_type', CoupleCancellationService::ACTION_TYPE)
+                ->where('action_id', $subscription->id)
+                ->lockForUpdate()
+                ->first();
+
+            if (! $message) {
+                return response()->json([
+                    'message' => 'Esta solicitação já foi respondida ou encerrada.',
+                ], 400);
+            }
+
+            $subscription->loadMissing(['campingPreRegistration', 'user', 'activity.activitable']);
+
+            $deadline = $this->coupleCancellationService->getDeadlineForActivity($subscription->activity);
+            if ($deadline !== null && now()->gt($deadline)) {
+                $genderCategory = $this->coupleCancellationService->getGenderCategoryLabel($subscription->user);
+                if ($subscription->campingPreRegistration && $subscription->campingPreRegistration->spouse_id !== null) {
+                    $subscription->campingPreRegistration->update(['spouse_id' => null]);
+                }
+
+                $this->coupleCancellationService->clearPendingForSubscription($subscription->id);
+                $message->update(['action_type' => null, 'is_read' => true]);
+
+                return response()->json([
+                    'message' => "O prazo para responder encerrou em {$deadline->format('d/m/Y')}. Sua inscrição foi alterada automaticamente para a categoria {$genderCategory}.",
+                ], 422);
+            }
+
+            $wasSelected = $subscription->campingPreRegistration
+                && $subscription->campingPreRegistration->selection_method_id !== null;
+
+            if ($wasSelected) {
+                $subscription->campingPreRegistration->update([
+                    'is_quitter' => true,
+                    'spouse_id' => null,
+                ]);
+                $this->promoteNextCamperSubstitute($subscription, null);
+            } else {
+                if ($subscription->campingPreRegistration) {
+                    $subscription->campingPreRegistration->delete();
+                }
+                $subscription->delete();
+            }
+
+            $this->coupleCancellationService->clearPendingForSubscription($subscription->id);
+            $message->update(['action_type' => null, 'is_read' => true]);
+
+            return response()->json([
+                'message' => 'Sua inscrição foi cancelada com sucesso.',
+            ]);
+        });
     }
 
     public function pay(Request $request, PreRegistration $subscription): Response
@@ -509,9 +641,8 @@ class SubscriptionController extends Controller
     {
         $subscription->loadMissing(['user', 'activity']);
         $user = $subscription->user;
-        $marriedStatusId = $this->resolveMarriedStatusId();
         $selectionMethodId = $this->resolveRaffleSelectionMethodId();
-        $isCouple = $quitterSpouseId !== null || ($user && (int) $user->marital_status_id === $marriedStatusId);
+        $isCouple = $quitterSpouseId !== null;
 
         // Se era inscrição de casal, marca também a inscrição do cônjuge como desistente (se ainda ativa)
         if ($quitterSpouseId) {
@@ -538,9 +669,8 @@ class SubscriptionController extends Controller
         $allSubstitutes = $substitutesQuery->get()
             ->sortBy(fn ($sub) => $sub->campingPreRegistration->substitute_position);
 
-        $nextSub = $allSubstitutes->first(function ($sub) use ($isCouple, $user, $marriedStatusId) {
-            $subIsCouple = $sub->campingPreRegistration->spouse_id !== null
-                || ($sub->user && (int) $sub->user->marital_status_id === $marriedStatusId);
+        $nextSub = $allSubstitutes->first(function ($sub) use ($isCouple, $user) {
+            $subIsCouple = $sub->campingPreRegistration->spouse_id !== null;
 
             if ($isCouple) {
                 return $subIsCouple;
@@ -627,6 +757,9 @@ class SubscriptionController extends Controller
                 'content' => $content,
             ]);
         }
+
+        // Sincroniza automaticamente a aprovação quando o inscrito atinge (ou perde) o status Apto
+        $this->approvalService->syncApprovalStatus($subscription);
     }
 
     /**
@@ -645,6 +778,9 @@ class SubscriptionController extends Controller
             'return_instructions' => $validated['return_instructions'],
             'returned_fields' => $validated['returned_fields'],
         ]);
+
+        // Ao devolver o formulário, o campista deixa de estar Apto/aprovado até reenviar as correções
+        $this->approvalService->syncApprovalStatus($subscription);
 
         $activityName = $subscription->activity->name ?? 'Acampamento';
         InboxMessage::create([

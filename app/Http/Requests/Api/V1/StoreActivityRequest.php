@@ -2,13 +2,16 @@
 
 namespace App\Http\Requests\Api\V1;
 
+use App\Http\Requests\Api\V1\Concerns\ValidatesCampingDateHierarchy;
 use App\Models\Camping;
 use App\Models\Event;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
 
 class StoreActivityRequest extends FormRequest
 {
+    use ValidatesCampingDateHierarchy;
     public function authorize(): bool
     {
         return true;
@@ -69,5 +72,23 @@ class StoreActivityRequest extends FormRequest
             'activitable_data.sale_start_date' => ['required_if:activitable_type,' . Event::class, 'date'],
             'activitable_data.payment_link' => ['nullable', 'string', 'max:255'],
         ];
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function messages(): array
+    {
+        return $this->activityFeeMessages();
+    }
+
+    public function withValidator(Validator $validator): void
+    {
+        $validator->after(function (Validator $validator) {
+            $this->validateCampingDateHierarchy(
+                $validator,
+                $this->input('activitable_type'),
+            );
+        });
     }
 }
